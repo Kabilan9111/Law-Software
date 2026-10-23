@@ -1,0 +1,240 @@
+import time
+import logging
+import threading
+from datetime import datetime, timezone
+from typing import Optional
+
+from backend.app.database import SessionLocal
+from backend.app.models import MessagingJob, MessagingRecipient, utc_now
+from backend.app.config import settings
+from backend.app.messaging.brevo_provider import BrevoEmailProvider
+from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
+
+logger = logging.getLogger("lexflow.messaging.worker")
+
+# In-memory registry of active worker threads for cancellation
+_active_jobs_lock = threading.Lock()
+_cancellation_flags = set()
+
+
+def request_job_cancellation(job_id: str):
+    """Sets an in-memory cancellation flag for the job."""
+    with _active_jobs_lock:
+        _cancellation_flags.add(job_id)
+
+
+def is_job_cancelled(job_id: str) -> bool:
+    """Checks if cancellation has been requested for this job."""
+    with _active_jobs_lock:
+        return job_id in _cancellation_flags
+
+
+def clear_cancellation_flag(job_id: str):
+    with _active_jobs_lock:
+        _cancellation_flags.discard(job_id)
+
+
+def execute_messaging_job_sync(job_id: str):
+    """
+    Synchronous worker routine executed in a background daemon thread.
+    Processes recipients in controlled batches, updating database state progressively.
+    """
+    logger.info(f"Starting background messaging worker for Job ID: {job_id}")
+    db = SessionLocal()
+
+    try:
+        job = db.query(MessagingJob).filter(MessagingJob.id == job_id).first()
+        if not job:
+            logger.error(f"Job {job_id} not found in database. Exiting worker.")
+            return
+
+        if job.status == "cancelled":
+            logger.info(f"Job {job_id} was cancelled before worker started.")
+            return
+
+        # Mark job as processing
+        job.status = "processing"
+        job.started_at = utc_now()
+        db.commit()
+
+        channel = job.channel.lower()
+        email_provider = BrevoEmailProvider() if channel == "email" else None
+        whatsapp_provider = TwilioWhatsAppProvider() if channel == "whatsapp" else None
+
+        # Fetch all recipients
+        recipients = db.query(MessagingRecipient).filter(
+            MessagingRecipient.job_id == job_id
+        ).order_by(MessagingRecipient.row_index).all()
+
+        total = len(recipients)
+        batch_size = max(1, settings.MESSAGING_BATCH_SIZE)
+        batch_delay = settings.MESSAGING_BATCH_DELAY_SECONDS
+
+        processed_count = 0
+        accepted_count = 0
+        failed_count = 0
+        skipped_count = 0
+
+        for i in range(0, total, batch_size):
+            # Check for cancellation before each batch
+            if is_job_cancelled(job_id):
+                logger.warning(f"Job {job_id} cancellation detected. Halting further batches.")
+                db.refresh(job)
+                job.status = "cancelled"
+                job.completed_at = utc_now()
+                # Mark remaining pending recipients as skipped/cancelled
+                for remaining in recipients[i:]:
+                    if remaining.status == "pending":
+                        remaining.status = "skipped"
+                        remaining.skip_reason = "Job cancelled by user"
+                db.commit()
+                clear_cancellation_flag(job_id)
+                return
+
+            batch = recipients[i:i + batch_size]
+            for recipient in batch:
+                if not recipient.is_valid_for_channel:
+                    recipient.status = "skipped"
+                    skipped_count += 1
+                    processed_count += 1
+                    continue
+
+                if channel == "email":
+                    # Brevo transactional email
+                    to_email = recipient.normalized_email
+                    to_name = recipient.normalized_name or "Valued Client"
+                    subject = recipient.personalized_subject or "Notice Regarding Your Matter"
+                    body = recipient.personalized_body or ""
+                    
+                    # Wrap body in clean HTML formatting
+                    html_content = (
+                        "<div style='font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1E293B;'>"
+                        + body.replace("\n\n", "</p><p>").replace("\n", "<br>")
+                        + "</div>"
+                    )
+
+                    # Bounded retry logic for temporary rate limits or network glitches
+                    max_retries = 2
+                    res = None
+                    for attempt in range(max_retries + 1):
+                        res = email_provider.send_email(
+                            to_email=to_email,
+                            to_name=to_name,
+                            subject=subject,
+                            html_content=html_content,
+                            text_content=body
+                        )
+                        if res["success"] or not res.get("retryable", False) or attempt == max_retries:
+                            break
+                        time.sleep(0.5 * (attempt + 1)) # Bounded backoff
+
+                    if res and res["success"]:
+                        recipient.status = res["status"] # 'accepted'
+                        recipient.provider_message_id = res.get("message_id")
+                        accepted_count += 1
+                    else:
+                        recipient.status = "failed"
+                        recipient.error_message = res.get("error_message") if res else "Unknown dispatch error"
+                        failed_count += 1
+
+                elif channel == "whatsapp":
+                    # Twilio WhatsApp
+                    to_phone = recipient.normalized_phone
+                    body = recipient.personalized_body or ""
+
+                    max_retries = 2
+                    res = None
+                    for attempt in range(max_retries + 1):
+                        res = whatsapp_provider.send_whatsapp(
+                            to_phone=to_phone,
+                            message_body=body
+                        )
+                        if res["success"] or not res.get("retryable", False) or attempt == max_retries:
+                            break
+                        time.sleep(0.5 * (attempt + 1))
+
+                    if res and res["success"]:
+                        recipient.status = res["status"] # 'accepted' / 'queued'
+                        recipient.provider_message_id = res.get("message_id")
+                        accepted_count += 1
+                    else:
+                        recipient.status = "failed"
+                        recipient.error_message = res.get("error_message") if res else "Unknown dispatch error"
+                        failed_count += 1
+
+                processed_count += 1
+
+            # Commit batch updates and update job counters progressively
+            job.processed_count = processed_count
+            job.accepted_count = accepted_count
+            job.failed_count = failed_count
+            job.skipped_count = skipped_count
+            db.commit()
+
+            # Rate limit throttle between batches
+            if i + batch_size < total:
+                time.sleep(batch_delay)
+
+        # Finalize job status
+        db.refresh(job)
+        if job.status != "cancelled":
+            if failed_count > 0 and accepted_count > 0:
+                job.status = "partially_failed"
+            elif failed_count > 0 and accepted_count == 0:
+                job.status = "failed"
+            else:
+                job.status = "completed"
+            job.completed_at = utc_now()
+            db.commit()
+
+        logger.info(
+            f"Finished Job {job_id}. Status: {job.status} | Processed: {processed_count} | Accepted: {accepted_count} | Failed: {failed_count} | Skipped: {skipped_count}"
+        )
+
+    except Exception as ex:
+        logger.exception(f"Unexpected worker crash for Job {job_id}: {ex}")
+        try:
+            job = db.query(MessagingJob).filter(MessagingJob.id == job_id).first()
+            if job:
+                job.status = "failed"
+                job.error_message = f"Background worker exception: {str(ex)}"
+                job.completed_at = utc_now()
+                db.commit()
+        except Exception:
+            pass
+    finally:
+        clear_cancellation_flag(job_id)
+        db.close()
+
+
+def spawn_messaging_worker(job_id: str):
+    """Spawns an asynchronous background thread to execute the messaging job."""
+    thread = threading.Thread(
+        target=execute_messaging_job_sync,
+        args=(job_id,),
+        name=f"MessagingWorker-{job_id}",
+        daemon=True
+    )
+    thread.start()
+
+
+def recover_interrupted_jobs():
+    """
+    Called on FastAPI startup: inspects database for any jobs left in 'processing'
+    due to previous server shutdown or restart, marking them so records are not lost.
+    """
+    db = SessionLocal()
+    try:
+        stuck_jobs = db.query(MessagingJob).filter(MessagingJob.status == "processing").all()
+        for job in stuck_jobs:
+            logger.warning(f"Recovering interrupted job {job.id} from prior restart.")
+            job.status = "partially_failed"
+            job.error_message = "Server restarted while job was in progress. Partial batch delivered."
+            job.completed_at = utc_now()
+        if stuck_jobs:
+            db.commit()
+            logger.info(f"Recovered {len(stuck_jobs)} interrupted messaging jobs.")
+    except Exception as ex:
+        logger.error(f"Error checking for interrupted jobs on startup: {ex}")
+    finally:
+        db.close()

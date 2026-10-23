@@ -1,10 +1,15 @@
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+# Ensure .env is explicitly loaded from project root
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+load_dotenv(_PROJECT_ROOT / ".env", override=True)
 
 class Settings:
     def __init__(self):
         # Base directories
-        self.PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+        self.PROJECT_ROOT = _PROJECT_ROOT
         self.BACKEND_DIR = Path(__file__).resolve().parent.parent
         self.FRONTEND_DIR = self.PROJECT_ROOT / "frontend"
 
@@ -24,9 +29,10 @@ class Settings:
         self.UPLOADS_DIR = self.STORAGE_BASE_DIR / "uploads"
         self.SPLIT_DIR = self.STORAGE_BASE_DIR / "split_cases"
         self.TEMP_DIR = self.STORAGE_BASE_DIR / "temp"
+        self.MESSAGING_UPLOADS_DIR = self.STORAGE_BASE_DIR / "messaging_uploads"
 
         # Ensure storage dirs exist
-        for d in [self.STORAGE_BASE_DIR, self.UPLOADS_DIR, self.SPLIT_DIR, self.TEMP_DIR]:
+        for d in [self.STORAGE_BASE_DIR, self.UPLOADS_DIR, self.SPLIT_DIR, self.TEMP_DIR, self.MESSAGING_UPLOADS_DIR]:
             d.mkdir(parents=True, exist_ok=True)
 
         # OCR & Detection
@@ -41,5 +47,20 @@ class Settings:
         # Upload & Processing Limits
         self.MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "500"))
         self.MAX_PAGES_LIMIT = int(os.getenv("MAX_PAGES_LIMIT", "5000"))
+
+        # Messaging Providers: Brevo (Email)
+        self.BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+        self.BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL", "notifications@lexflow.legal")
+        self.BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
+
+        # Messaging Providers: Twilio (WhatsApp)
+        self.TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
+        self.TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
+        self.TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM", "+14155238886")
+        self.DEFAULT_COUNTRY_CODE = os.getenv("DEFAULT_COUNTRY_CODE", "+91")
+
+        # Background Worker Tuning
+        self.MESSAGING_BATCH_SIZE = int(os.getenv("MESSAGING_BATCH_SIZE", "25"))
+        self.MESSAGING_BATCH_DELAY_SECONDS = float(os.getenv("MESSAGING_BATCH_DELAY_SECONDS", "0.2"))
 
 settings = Settings()

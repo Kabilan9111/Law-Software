@@ -56,6 +56,13 @@
           </svg>
           Batch Processing Jobs
         </a>
+        <a class="nav-item" data-tab="messaging" id="nav-messaging">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+            <polyline points="22,6 12,13 2,6"></polyline>
+          </svg>
+          Bulk Messaging
+        </a>
 
         <div class="nav-label">Security & Compliance</div>
         <a class="nav-item" data-tab="audit" id="nav-audit">
@@ -81,8 +88,8 @@
     <div class="main-wrapper">
       <header class="top-bar">
         <div class="top-bar-title">
-          <h1>Bulk PDF Case Splitter & Document Link Generator</h1>
-          <p>Extract hundreds of individual legal cases by reference markers with zero page loss.</p>
+          <h1 id="topBarTitle">Bulk PDF Case Splitter & Document Link Generator</h1>
+          <p id="topBarSubtitle">Extract hundreds of individual legal cases by reference markers with zero page loss.</p>
         </div>
         <div class="top-bar-actions">
           <a href="/api/docs" target="_blank" class="btn btn-secondary btn-sm" title="View OpenAPI documentation">
@@ -455,7 +462,560 @@
             </div>
           </div>
         </section>
+
+        <!-- ================================================================ -->
+        <!-- TAB 5: Bulk Personalized Messaging (Email & WhatsApp) -->
+        <!-- ================================================================ -->
+        <section id="tab-messaging" class="tab-content" style="display: none;">
+          <!-- Messaging Subtitle Header -->
+          <div style="margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+              <div>
+                <h2 style="font-family: var(--font-serif); font-size: 24px; color: var(--navy-darkest); margin-bottom: 4px;">
+                  Bulk Personalized Legal Messaging
+                </h2>
+                <p style="color: var(--text-secondary); font-size: 13.5px;">
+                  Upload spreadsheets, configure reusable templates with salutation protection, and safely dispatch bulk notifications via Brevo Email and Twilio WhatsApp.
+                </p>
+              </div>
+              <div style="display: flex; gap: 10px;">
+                <button class="btn btn-secondary btn-sm" onclick="refreshMessagingData()">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <polyline points="1 20 1 14 7 14"></polyline>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                  </svg>
+                  Refresh History
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 1: Upload & Mapping Card -->
+          <div class="card" style="margin-bottom: 24px;">
+            <div class="card-header">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="background: var(--primary-burgundy); color: #FFF; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">1</span>
+                <h2>Upload Client Spreadsheet & Column Mapping</h2>
+              </div>
+              <span id="msgFileStatusBadge" class="badge badge-pending">No file selected</span>
+            </div>
+            <div class="card-body">
+              <!-- Dropzone -->
+              <div id="msgDropzone" class="dropzone" style="margin-bottom: 20px;">
+                <input type="file" id="msgSpreadsheetInput" accept=".xlsx,.xls,.csv" style="display: none;">
+                <div class="dropzone-icon">
+                  <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="8" y1="13" x2="16" y2="13"></line>
+                    <line x1="8" y1="17" x2="16" y2="17"></line>
+                    <line x1="10" y1="9" x2="8" y2="9"></line>
+                  </svg>
+                </div>
+                <h3>Drag & Drop Client Spreadsheet (.xlsx or .csv)</h3>
+                <p>Supports client records with Client Name, Email, Mobile/WhatsApp, and Salutations (up to 50MB).</p>
+                <div style="margin-top: 14px; display: flex; justify-content: center; gap: 10px; align-items: center;">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('msgSpreadsheetInput').click()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -2px;">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    Browse Files
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="loadSampleSpreadsheet()">
+                    Use Sample Spreadsheet
+                  </button>
+                </div>
+                <div style="font-size: 11px; color: var(--text-muted); margin-top: 8px;">
+                  Verified sample file available at <code>demo_samples/sample_clients_for_messaging.xlsx</code>
+                </div>
+              </div>
+
+              <!-- File Information & Mapping Form (Hidden until upload) -->
+              <div id="msgMappingContainer" style="display: none;">
+                <div style="background: var(--bg-surface-alt); border: 1px solid var(--border-light); border-radius: var(--radius-md); padding: 14px 18px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center;">
+                  <div>
+                    <span style="font-weight: 700; color: var(--navy-darkest);" id="msgUploadedFilename">clients.xlsx</span>
+                    <span style="color: var(--text-secondary); font-size: 12px; margin-left: 10px;" id="msgUploadedStats">0 records detected</span>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" onclick="document.getElementById('msgSpreadsheetInput').click()">Change File</button>
+                </div>
+
+                <h4 style="font-size: 14px; font-weight: 700; color: var(--navy-darkest); margin-bottom: 12px;">Map Spreadsheet Columns</h4>
+                <div class="form-group-grid">
+                  <div class="form-group">
+                    <label for="mapNameCol">Client Name Column <span style="color:red;">*</span></label>
+                    <select id="mapNameCol" class="form-control"></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="mapSalutationCol">Salutation / Title Column (Optional)</label>
+                    <select id="mapSalutationCol" class="form-control"></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="mapEmailCol">Email Address Column (for Email)</label>
+                    <select id="mapEmailCol" class="form-control"></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="mapPhoneCol">Mobile / Phone Column (for WhatsApp)</label>
+                    <select id="mapPhoneCol" class="form-control"></select>
+                  </div>
+                </div>
+
+                <div class="form-group-grid" style="margin-top: 10px;">
+                  <div class="form-group">
+                    <label for="fallbackSalutation">Fallback Salutation (if missing in row)</label>
+                    <input type="text" id="fallbackSalutation" class="form-control" placeholder="e.g. Leave blank, or Mr./Ms.">
+                  </div>
+                  <div class="form-group">
+                    <label for="fallbackName">Fallback Name (if name is missing in row)</label>
+                    <input type="text" id="fallbackName" class="form-control" value="Valued Client">
+                  </div>
+                  <div class="form-group" style="justify-content: flex-end;">
+                    <label>&nbsp;</label>
+                    <button class="btn btn-primary" id="btnValidateSpreadsheet" onclick="validateCurrentSpreadsheet()">
+                      Analyze & Validate Records
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Validation Metrics & Quality Summary -->
+                <div id="msgValidationSummaryBox" style="display: none; margin-top: 24px;">
+                  <div class="metrics-summary-grid">
+                    <div class="metric-card primary">
+                      <span class="metric-card-label">Total Records</span>
+                      <span class="metric-card-val" id="metricTotal">0</span>
+                    </div>
+                    <div class="metric-card success">
+                      <span class="metric-card-label">Valid Emails (Brevo)</span>
+                      <span class="metric-card-val" id="metricValidEmail">0</span>
+                    </div>
+                    <div class="metric-card success">
+                      <span class="metric-card-label">Valid WhatsApp (Twilio)</span>
+                      <span class="metric-card-val" id="metricValidPhone">0</span>
+                    </div>
+                    <div class="metric-card warning">
+                      <span class="metric-card-label">Duplicates Flagged</span>
+                      <span class="metric-card-val" id="metricDuplicates">0</span>
+                    </div>
+                    <div class="metric-card danger">
+                      <span class="metric-card-label">Skipped / Incomplete</span>
+                      <span class="metric-card-val" id="metricSkipped">0</span>
+                    </div>
+                  </div>
+
+                  <!-- Recipient Preview Table -->
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <h4 style="font-size: 14px; font-weight: 700; color: var(--navy-darkest);">
+                      Validated Recipient Sample (First 50 Rows)
+                    </h4>
+                    <div style="display: flex; gap: 10px;">
+                      <select id="recipientFilterSelect" class="form-control" style="font-size: 12px; padding: 4px 8px;" onchange="filterRecipientSample()">
+                        <option value="all">Show All Rows</option>
+                        <option value="valid_email">Valid for Email Only</option>
+                        <option value="valid_phone">Valid for WhatsApp Only</option>
+                        <option value="skipped">Show Skipped / Invalid Rows</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="table-responsive" style="max-height: 280px; overflow-y: auto; border: 1px solid var(--border-light); border-radius: var(--radius-sm);">
+                    <table class="legal-table" style="font-size: 12.5px;">
+                      <thead>
+                        <tr>
+                          <th>Row</th>
+                          <th>Salutation</th>
+                          <th>Clean Name</th>
+                          <th>Normalized Email</th>
+                          <th>Normalized Phone</th>
+                          <th>Email Status</th>
+                          <th>WhatsApp Status</th>
+                        </tr>
+                      </thead>
+                      <tbody id="msgValidationTableBody">
+                        <!-- Populated by JS -->
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 2: Message Template Configuration & Real-Time Personalization Preview -->
+          <div class="card" style="margin-bottom: 24px;">
+            <div class="card-header">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="background: var(--primary-burgundy); color: #FFF; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">2</span>
+                <h2>Configure Message Template & Verify Personalization</h2>
+              </div>
+              <div class="guard-pill" title="LexFlow prevents 'Mr. Mr. Ganesh' duplicate prefixes">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                Single-Salutation Guard Active
+              </div>
+            </div>
+            <div class="card-body">
+              <!-- Channel Toggle -->
+              <div class="channel-selector-bar">
+                <button type="button" class="channel-tab-btn active" id="btnChannelEmail" onclick="selectMessagingChannel('email')">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                    <polyline points="22,6 12,13 2,6"></polyline>
+                  </svg>
+                  Email Channel (Brevo API)
+                </button>
+                <button type="button" class="channel-tab-btn" id="btnChannelWhatsApp" onclick="selectMessagingChannel('whatsapp')">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+                  </svg>
+                  WhatsApp Channel (Twilio API)
+                </button>
+              </div>
+
+              <div style="display: flex; gap: 24px; flex-wrap: wrap;">
+                <!-- Left Column: Template Editor -->
+                <div style="flex: 1.1; min-width: 320px;">
+                  <!-- WhatsApp-only Template Controls (Saved Presets & Placeholder Chips) -->
+                  <div id="whatsappTemplateControls" style="display: none; margin-bottom: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                      <label style="font-size: 13px; font-weight: 700; color: var(--navy-darkest);">Saved Preset Templates</label>
+                      <button class="btn btn-secondary btn-sm" onclick="saveCurrentTemplate()">Save as New Template</button>
+                    </div>
+                    <select id="msgSavedTemplatesSelect" class="form-control" style="margin-bottom: 12px;" onchange="loadSelectedTemplate()">
+                      <option value="">-- Load a Saved Template --</option>
+                    </select>
+
+                    <div>
+                      <span style="font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase;">Click variable to insert:</span>
+                      <div class="placeholder-chips-container" style="margin-top: 4px;">
+                        <span class="placeholder-chip" onclick="insertPlaceholder('{{salutation}}')">+ {{salutation}}</span>
+                        <span class="placeholder-chip" onclick="insertPlaceholder('{{name}}')">+ {{name}}</span>
+                        <span class="placeholder-chip" onclick="insertPlaceholder('{{email}}')">+ {{email}}</span>
+                        <span class="placeholder-chip" onclick="insertPlaceholder('{{phone}}')">+ {{phone}}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Email Subject Line (only for email channel - required) -->
+                  <div id="emailSubjectContainer" class="form-group" style="margin-bottom: 14px;">
+                    <label for="msgTemplateSubject">Email Subject Line <span style="color:red;">*</span></label>
+                    <input type="text" id="msgTemplateSubject" class="form-control" value="Update Regarding Your Matter" oninput="updateLivePreview()">
+                  </div>
+
+                  <!-- Message Body (required) -->
+                  <div class="form-group">
+                    <label for="msgTemplateBody">
+                      <span id="msgBodyLabel">Message Body</span> <span style="color:red;">*</span>
+                    </label>
+                    <textarea id="msgTemplateBody" class="form-control textarea-control" style="min-height: 180px; font-size: 13.5px;" oninput="updateLivePreview()">Respect {{salutation}} {{name}},
+
+This is to inform you regarding the matter we are handling. Kindly contact our office for further details.
+
+Regards,
+GGS Associates</textarea>
+                  </div>
+                </div>
+
+                <!-- Right Column: Live Side-by-Side Personalized Letterhead / WhatsApp Preview -->
+                <div style="flex: 0.9; min-width: 300px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <label style="font-size: 13px; font-weight: 700; color: var(--navy-darkest);">Real-Time Personalization Preview</label>
+                    <span style="font-size: 11px; color: var(--text-secondary);" id="previewRecipientCounter">Recipient 1 of 1</span>
+                  </div>
+
+                  <!-- Email Preview Box -->
+                  <div id="emailPreviewBox" class="letterhead-preview-box">
+                    <div class="letterhead-preview-header">
+                      <div class="letterhead-firm-title">GGS ASSOCIATES &bull; LEGAL NOTICE</div>
+                      <div class="letterhead-dest-tag" id="previewDestTag">to: client@example.com</div>
+                    </div>
+                    <div class="letterhead-subject-line" id="previewSubjectLine">
+                      Subject: Update Regarding Your Matter
+                    </div>
+                    <div class="letterhead-body-text" id="previewBodyText">
+                      Respect Mr. Ganesh Kumar,
+                      
+                      This is to inform you regarding the matter we are handling. Kindly contact our office for further details.
+                    </div>
+                  </div>
+
+                  <!-- WhatsApp Preview Box -->
+                  <div id="whatsappPreviewBox" class="whatsapp-bubble-preview" style="display: none;">
+                    <div style="font-size: 11px; font-weight: 700; color: #54656F; margin-bottom: 8px;" id="previewWhatsAppDest">
+                      TO: +91 98765 43210
+                    </div>
+                    <div class="whatsapp-bubble">
+                      <div id="previewWhatsAppBody" style="font-size: 13px; line-height: 1.5;"></div>
+                      <div class="whatsapp-bubble-time" id="previewWhatsAppTime">12:00 PM</div>
+                    </div>
+                  </div>
+
+                  <!-- Recipient Navigator -->
+                  <div class="recipient-navigator">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="navigatePreview(-1)">&larr; Previous Recipient</button>
+                    <span style="font-size: 12px; font-weight: 600; color: var(--navy-darkest);" id="previewActiveClientName">Ganesh Kumar</span>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="navigatePreview(1)">Next Recipient &rarr;</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 3: Client List & Recipient Selection -->
+          <div class="card" id="cardClientSelection" style="margin-bottom: 24px;">
+            <div class="card-header">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="background: var(--primary-burgundy); color: #FFF; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">3</span>
+                <h2>Client List & Recipient Selection</h2>
+              </div>
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <label style="font-size: 13px; font-weight: 600; color: var(--navy-darkest); cursor: pointer; display: flex; align-items: center; gap: 8px; user-select: none;">
+                  <input type="checkbox" id="chkSelectAllClients" onchange="toggleSelectAllClients(this.checked)" style="cursor: pointer; transform: scale(1.15);">
+                  <span>Select All (<span id="selectAllEligibleCount">0</span>)</span>
+                </label>
+              </div>
+            </div>
+            <div class="card-body">
+              <!-- Summary Metrics Bar -->
+              <div class="metrics-summary-grid" style="margin-bottom: 18px;">
+                <div class="metric-card primary">
+                  <span class="metric-card-label">Total Uploaded</span>
+                  <span class="metric-card-val" id="clientSummaryTotal">0</span>
+                </div>
+                <div class="metric-card success">
+                  <span class="metric-card-label" id="labelEligibleChannel">Eligible for Channel</span>
+                  <span class="metric-card-val" id="clientSummaryEligible">0</span>
+                </div>
+                <div class="metric-card warning" style="border-color: var(--primary-burgundy);">
+                  <span class="metric-card-label" style="color: var(--primary-burgundy); font-weight: 700;">Selected for Dispatch</span>
+                  <span class="metric-card-val" id="clientSummarySelected" style="color: var(--primary-burgundy); font-weight: 700;">0</span>
+                </div>
+                <div class="metric-card danger">
+                  <span class="metric-card-label">Ineligible / Invalid</span>
+                  <span class="metric-card-val" id="clientSummaryIneligible">0</span>
+                </div>
+              </div>
+
+              <!-- Filter / Search & Legend Bar -->
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <input type="text" id="clientListSearchInput" class="form-control" placeholder="Search by name, email, or phone..." style="font-size: 12.5px; width: 280px; padding: 6px 12px;" oninput="filterClientListRows()">
+                  <span style="font-size: 12px; color: var(--text-secondary);" id="clientFilterCountText">Showing all records</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary);">
+                  <span style="display: inline-flex; align-items: center; gap: 4px;">
+                    <span style="width: 8px; height: 8px; border-radius: 50%; background: var(--success-text);"></span> Eligible
+                  </span>
+                  <span style="display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;">
+                    <span style="width: 8px; height: 8px; border-radius: 50%; background: var(--danger-text);"></span> Ineligible (Disabled)
+                  </span>
+                </div>
+              </div>
+
+              <!-- Scrollable Table -->
+              <div class="table-responsive" style="max-height: 380px; overflow-y: auto; border: 1px solid var(--border-light); border-radius: var(--radius-sm);">
+                <table class="legal-table" style="font-size: 12.5px;">
+                  <thead style="position: sticky; top: 0; background: var(--bg-surface-alt); z-index: 2;">
+                    <tr>
+                      <th style="width: 50px; text-align: center;">Select</th>
+                      <th style="width: 50px;">Row</th>
+                      <th>Client Name</th>
+                      <th>Email Address</th>
+                      <th>Phone Number</th>
+                      <th>Channel Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="msgClientListTableBody">
+                    <tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-muted);">Upload and validate a spreadsheet in Section 1 to view and select clients.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 4: Pre-Flight Review, Confirmation & Dispatch -->
+          <div class="card" style="margin-bottom: 24px;">
+            <div class="card-header">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="background: var(--primary-burgundy); color: #FFF; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">4</span>
+                <h2>Pre-Flight Confirmation & Bulk Dispatch</h2>
+              </div>
+              <span id="providerStatusPill" class="badge badge-confident">Provider Active</span>
+            </div>
+            <div class="card-body">
+              <div class="form-group-grid" style="align-items: center;">
+                <div class="form-group" style="flex: 2;">
+                  <label for="campaignTitleInput">Campaign Name / Reference</label>
+                  <input type="text" id="campaignTitleInput" class="form-control" placeholder="e.g. October Case Update - Litigation Clients">
+                </div>
+                <div class="form-group" style="flex: 1;">
+                  <label>Sending Channel</label>
+                  <div style="font-weight: 700; color: var(--navy-darkest); font-size: 14px; padding: 8px 0;" id="summarySelectedChannel">
+                    Brevo Transactional Email
+                  </div>
+                </div>
+              </div>
+
+              <!-- Confirmation Summary Box -->
+              <div id="preflightSummaryMetrics" style="background: var(--bg-surface-alt); border: 1px solid var(--border-light); border-radius: var(--radius-sm); padding: 12px 18px; margin-bottom: 14px; display: flex; justify-content: space-around; text-align: center;">
+                <div>
+                  <div style="font-size: 11px; text-transform: uppercase; color: var(--text-secondary); font-weight: 600;">Sending Channel</div>
+                  <div style="font-size: 13.5px; font-weight: 700; color: var(--navy-darkest); margin-top: 2px;" id="preflightChannelName">Brevo Transactional Email</div>
+                </div>
+                <div style="border-left: 1px solid var(--border-light); padding-left: 18px;">
+                  <div style="font-size: 11px; text-transform: uppercase; color: var(--text-secondary); font-weight: 600;">Eligible in File</div>
+                  <div style="font-size: 13.5px; font-weight: 700; color: var(--navy-darkest); margin-top: 2px;" id="preflightEligibleCount">0</div>
+                </div>
+                <div style="border-left: 1px solid var(--border-light); padding-left: 18px;">
+                  <div style="font-size: 11px; text-transform: uppercase; color: var(--primary-burgundy); font-weight: 700;">Recipients Selected to Send</div>
+                  <div style="font-size: 16px; font-weight: 800; color: var(--primary-burgundy); margin-top: 2px;" id="preflightSelectedCount">0</div>
+                </div>
+              </div>
+
+              <div style="background: var(--bg-subtle); border: 1px solid var(--border-light); border-radius: var(--radius-sm); padding: 14px 18px; margin: 16px 0;">
+                <div style="display: flex; align-items: flex-start; gap: 12px;">
+                  <input type="checkbox" id="chkConfirmDispatch" style="margin-top: 3px; cursor: pointer; transform: scale(1.15);">
+                  <label for="chkConfirmDispatch" style="font-size: 13px; color: var(--text-primary); cursor: pointer; line-height: 1.4;">
+                    <strong>Confirm Explicit Review:</strong> I have reviewed the column mappings, verified valid email/phone formats, confirmed that no HTML/formula injections exist, and verified the personalized messages. Send this notification to all selected recipients.
+                  </label>
+                </div>
+              </div>
+
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 18px;">
+                <div style="font-size: 12px; color: var(--text-secondary);" id="preflightSummaryText">
+                  Upload and validate a spreadsheet above to enable dispatch.
+                </div>
+                <button id="btnDispatchCampaign" class="btn btn-primary" onclick="dispatchBulkCampaign()" disabled>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="22" y1="2" x2="11" y2="13"></line>
+                    <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                  </svg>
+                  <span>Dispatch Bulk Campaign</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 5: Active Job Progress & Campaign History -->
+          <div class="card">
+            <div class="card-header">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="background: var(--navy-darkest); color: #FFF; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">5</span>
+                <h2>Campaign History & Live Job Monitoring</h2>
+              </div>
+            </div>
+
+            <div class="card-body">
+              <!-- Active Progress Card (shown when a job is active) -->
+              <div id="activeJobProgressBox" style="display: none; background: #FFF; border: 2px solid var(--primary-burgundy); border-radius: var(--radius-md); padding: 20px; margin-bottom: 24px; box-shadow: var(--shadow-md);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                  <div>
+                    <span style="font-size: 11px; text-transform: uppercase; font-weight: 700; color: var(--primary-burgundy);">Active Campaign Dispatch</span>
+                    <h3 id="activeJobTitle" style="font-size: 18px; font-family: var(--font-serif); color: var(--navy-darkest); margin-top: 2px;">Processing...</h3>
+                  </div>
+                  <button id="btnCancelActiveJob" class="btn btn-danger btn-sm" onclick="cancelActiveCampaign()">
+                    Cancel Campaign
+                  </button>
+                </div>
+
+                <div class="progress-track">
+                  <div id="activeJobProgressBar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-secondary);">
+                  <span>Progress: <strong id="activeJobPercent" style="color: var(--navy-darkest);">0%</strong></span>
+                  <span>Accepted: <strong id="activeJobAccepted" style="color: var(--success-text);">0</strong></span>
+                  <span>Failed: <strong id="activeJobFailed" style="color: var(--danger-text);">0</strong></span>
+                  <span>Skipped: <strong id="activeJobSkipped">0</strong></span>
+                  <span>Total: <strong id="activeJobTotal">0</strong></span>
+                </div>
+              </div>
+
+              <!-- Past Campaigns Table -->
+              <div class="table-responsive">
+                <table class="legal-table">
+                  <thead>
+                    <tr>
+                      <th>Campaign Title</th>
+                      <th>Channel</th>
+                      <th>Status</th>
+                      <th>Total</th>
+                      <th>Accepted</th>
+                      <th>Failed</th>
+                      <th>Skipped</th>
+                      <th>Timestamp</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="messagingJobsTableBody">
+                    <!-- Populated by JS -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Recipient Drilldown Modal -->
+  <div id="recipientsModal" class="modal-backdrop">
+    <div class="modal-window" style="max-width: 950px;">
+      <div class="modal-header">
+        <div>
+          <h3 id="recipientsModalTitle">Campaign Delivery Report</h3>
+          <p id="recipientsModalSubtitle" style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">Detailed delivery status for all recipients</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeRecipientsModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <label style="font-size: 12px; font-weight: 600;">Status Filter:</label>
+            <select id="recipientsModalFilter" class="form-control" style="font-size: 12px; padding: 4px 8px;" onchange="loadJobRecipients(msgState.modalJobId, 1)">
+              <option value="">All Statuses</option>
+              <option value="accepted">Accepted / Sent</option>
+              <option value="delivered">Delivered</option>
+              <option value="failed">Failed</option>
+              <option value="skipped">Skipped</option>
+            </select>
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="exportRecipientsCSV()">
+            Export Delivery Report (CSV)
+          </button>
+        </div>
+
+        <div class="table-responsive" style="max-height: 400px; overflow-y: auto;">
+          <table class="legal-table" style="font-size: 12px;">
+            <thead>
+              <tr>
+                <th>Row</th>
+                <th>Recipient Name</th>
+                <th>Destination</th>
+                <th>Status</th>
+                <th>Provider ID</th>
+                <th>Failure / Skip Details</th>
+              </tr>
+            </thead>
+            <tbody id="recipientsModalTableBody">
+              <!-- Populated by JS -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Pagination Controls -->
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-light);">
+          <span style="font-size: 12px; color: var(--text-secondary);" id="recipientsPaginationInfo">Showing page 1</span>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-secondary btn-sm" id="btnPrevRecipientsPage" onclick="changeRecipientsPage(-1)">&larr; Prev</button>
+            <button class="btn btn-secondary btn-sm" id="btnNextRecipientsPage" onclick="changeRecipientsPage(1)">Next &rarr;</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeRecipientsModal()">Close</button>
+      </div>
     </div>
   </div>
 

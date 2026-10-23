@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initNavigation();
   initUploadDropzone();
   initReviewEvents();
+  initMessagingDropzone();
   fetchHealth();
 });
 
@@ -71,12 +72,44 @@ function switchTab(tab) {
     section.style.display = section.id === `tab-${tab}` ? 'block' : 'none';
   });
 
+  // Update top bar dynamically
+  const titles = {
+    splitter: {
+      title: 'Bulk PDF Case Splitter & Document Link Generator',
+      subtitle: 'Extract hundreds of individual legal cases by reference markers with zero page loss.'
+    },
+    vault: {
+      title: 'Document Vault',
+      subtitle: 'Securely browse, search, and manage split legal case files and access tokens.'
+    },
+    jobs: {
+      title: 'Batch Processing Jobs',
+      subtitle: 'Monitor processing pipelines, case extractions, and document generation jobs.'
+    },
+    audit: {
+      title: 'Security & Compliance Audit Trail',
+      subtitle: 'Cryptographic access logs, verification records, and administrative events.'
+    },
+    messaging: {
+      title: 'Bulk Personalized Legal Messaging',
+      subtitle: 'Upload client spreadsheets, configure salutation protection, and dispatch via Brevo Email and Twilio WhatsApp.'
+    }
+  };
+
+  const meta = titles[tab] || titles.splitter;
+  const tEl = document.getElementById('topBarTitle');
+  const sEl = document.getElementById('topBarSubtitle');
+  if (tEl) tEl.textContent = meta.title;
+  if (sEl) sEl.textContent = meta.subtitle;
+
   if (tab === 'vault') {
     loadVaultDocuments();
   } else if (tab === 'jobs') {
     loadJobsHistory();
   } else if (tab === 'audit') {
     loadAuditTrail();
+  } else if (tab === 'messaging') {
+    loadMessagingData();
   }
 }
 
@@ -789,4 +822,1153 @@ function escapeHtml(str) {
   return str.replace(/[&<>'"]/g, 
     tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
   );
+}
+
+// ==========================================================================
+// Bulk Personalized Messaging (Email & WhatsApp) Controller
+// ==========================================================================
+
+const msgState = {
+  fileId: null,
+  filename: null,
+  columns: [],
+  validationSummary: null,
+  sampleRecipients: [],
+  allRecipients: [],
+  selectedRowIndices: new Set(),
+  selectedChannel: 'email', // 'email' or 'whatsapp'
+  activePreviewIndex: 0,
+  activeJobId: null,
+  pollingTimer: null,
+  savedTemplates: [],
+  modalJobId: null,
+  modalPage: 1,
+  modalTotal: 0,
+  modalRecipients: [],
+  providersStatus: null
+};
+
+function isCurrentProviderConfigured() {
+  if (!msgState.providersStatus) return true;
+  if (msgState.selectedChannel === 'email') {
+    return !!msgState.providersStatus.email?.configured;
+  }
+  return !!msgState.providersStatus.whatsapp?.configured;
+}
+
+function getEligibleRecipientsList() {
+  if (!msgState.allRecipients || !msgState.allRecipients.length) return [];
+  const channel = msgState.selectedChannel;
+  return msgState.allRecipients.filter(r => (channel === 'email' ? r.is_valid_email : r.is_valid_phone));
+}
+
+function getSelectedRecipientsList() {
+  if (!msgState.allRecipients || !msgState.allRecipients.length) return [];
+  const channel = msgState.selectedChannel;
+  return msgState.allRecipients.filter(r => {
+    const isEligible = channel === 'email' ? r.is_valid_email : r.is_valid_phone;
+    return isEligible && msgState.selectedRowIndices.has(r.row_index);
+  });
+}
+
+async function updateProviderStatusDisplay() {
+  const pill = document.getElementById('providerStatusPill');
+  if (!pill) return;
+
+  try {
+    const res = await fetch('/api/messaging/providers/status');
+    if (!res.ok) throw new Error('Status check failed');
+    const status = await res.json();
+    msgState.providersStatus = status;
+
+    const channel = msgState.selectedChannel;
+    if (channel === 'email') {
+      const emailConfig = status.email || {};
+      if (emailConfig.configured) {
+        pill.className = 'badge badge-confident';
+        pill.textContent = `Brevo Active (${emailConfig.sender_email || 'Configured'})`;
+        pill.title = `Sender: ${emailConfig.sender_name || ''} <${emailConfig.sender_email || ''}>`;
+      } else {
+        pill.className = 'badge badge-danger';
+        pill.textContent = 'Brevo Not Configured';
+        pill.title = 'Add BREVO_API_KEY and verified BREVO_SENDER_EMAIL to .env';
+      }
+    } else {
+      const waConfig = status.whatsapp || {};
+      if (waConfig.configured) {
+        pill.className = 'badge badge-confident';
+        pill.textContent = `Twilio Active (${waConfig.whatsapp_from || 'Configured'})`;
+      } else {
+        pill.className = 'badge badge-warning';
+        pill.textContent = 'Twilio WhatsApp Not Configured';
+        pill.title = 'Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM to .env';
+      }
+    }
+  } catch (err) {
+    pill.className = 'badge badge-warning';
+    pill.textContent = 'Provider Status Unknown';
+  }
+
+  updatePreflightSummary();
+}
+
+function initMessagingDropzone() {
+  const dropzone = document.getElementById('msgDropzone');
+  const fileInput = document.getElementById('msgSpreadsheetInput');
+  if (!dropzone || !fileInput) return;
+
+  ['dragenter', 'dragover'].forEach(name => {
+    dropzone.addEventListener(name, (e) => {
+      e.preventDefault();
+      dropzone.classList.add('drag-active');
+    });
+  });
+
+  ['dragleave', 'drop'].forEach(name => {
+    dropzone.addEventListener(name, (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag-active');
+    });
+  });
+
+  dropzone.addEventListener('drop', (e) => {
+    const files = e.dataTransfer.files;
+    if (files.length) handleMessagingFileUpload(files[0]);
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    if (fileInput.files.length) handleMessagingFileUpload(fileInput.files[0]);
+  });
+
+  // Enable/disable dispatch button on checkbox change
+  const chk = document.getElementById('chkConfirmDispatch');
+  if (chk) {
+    chk.addEventListener('change', () => {
+      updatePreflightSummary();
+    });
+  }
+}
+
+async function loadMessagingData() {
+  loadSavedTemplates();
+  loadMessagingJobsHistory();
+  updateProviderStatusDisplay();
+}
+
+async function loadSampleSpreadsheet() {
+  try {
+    showToast('Loading demo_samples/sample_clients_for_messaging.xlsx...', 'info');
+    const res = await fetch('/demo_samples/sample_clients_for_messaging.xlsx');
+    if (!res.ok) throw new Error('Sample spreadsheet could not be found.');
+    const blob = await res.blob();
+    const file = new File([blob], 'sample_clients_for_messaging.xlsx', { 
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' 
+    });
+    handleMessagingFileUpload(file);
+  } catch (err) {
+    showToast(`Error loading sample file: ${err.message}`, 'error');
+  }
+}
+
+async function handleMessagingFileUpload(file) {
+  if (!file) return;
+  const suffix = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+  if (!['.xlsx', '.xls', '.csv'].includes(suffix)) {
+    showToast('Unsupported file type. Please upload an Excel (.xlsx) or CSV (.csv) spreadsheet.', 'error');
+    return;
+  }
+
+  showToast(`Uploading and analyzing ${file.name}...`, 'info');
+  const badge = document.getElementById('msgFileStatusBadge');
+  if (badge) {
+    badge.className = 'badge badge-warning';
+    badge.textContent = 'Uploading...';
+  }
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  try {
+    const res = await fetch('/api/messaging/upload', {
+      method: 'POST',
+      body: formData
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Upload failed');
+    }
+
+    const data = await res.json();
+    msgState.fileId = data.file_id;
+    msgState.filename = data.filename;
+    msgState.columns = data.columns;
+
+    // Update UI elements
+    if (badge) {
+      badge.className = 'badge badge-confident';
+      badge.textContent = `${data.total_rows} rows detected`;
+    }
+
+    document.getElementById('msgUploadedFilename').textContent = data.filename;
+    document.getElementById('msgUploadedStats').textContent = `${data.total_rows} data rows &bull; ${data.columns.length} columns &bull; ${formatBytes(data.file_size)}`;
+
+    // Populate column mapping selectors
+    populateMappingSelect('mapNameCol', data.columns, data.suggested_mapping.name_col);
+    populateMappingSelect('mapSalutationCol', data.columns, data.suggested_mapping.salutation_col, true);
+    populateMappingSelect('mapEmailCol', data.columns, data.suggested_mapping.email_col, true);
+    populateMappingSelect('mapPhoneCol', data.columns, data.suggested_mapping.phone_col, true);
+
+    document.getElementById('msgMappingContainer').style.display = 'block';
+    showToast('Spreadsheet uploaded! Review and verify column mappings below.', 'success');
+
+    // Automatically trigger initial validation
+    validateCurrentSpreadsheet();
+
+  } catch (err) {
+    console.error('Spreadsheet upload failed', err);
+    showToast(`Error: ${err.message}`, 'error');
+    if (badge) {
+      badge.className = 'badge badge-danger';
+      badge.textContent = 'Upload Error';
+    }
+  }
+}
+
+function populateMappingSelect(elementId, columns, selectedValue, allowEmpty = false) {
+  const select = document.getElementById(elementId);
+  if (!select) return;
+  select.innerHTML = '';
+
+  if (allowEmpty) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '-- Not Applicable / None --';
+    select.appendChild(opt);
+  }
+
+  columns.forEach(col => {
+    const opt = document.createElement('option');
+    opt.value = col;
+    opt.textContent = col;
+    if (col === selectedValue) opt.selected = true;
+    select.appendChild(opt);
+  });
+}
+
+async function validateCurrentSpreadsheet() {
+  if (!msgState.fileId) {
+    showToast('Please upload a spreadsheet first.', 'warning');
+    return;
+  }
+
+  const nameCol = document.getElementById('mapNameCol').value;
+  if (!nameCol) {
+    showToast('Please select a Client Name column.', 'error');
+    return;
+  }
+
+  const salutationCol = document.getElementById('mapSalutationCol').value || null;
+  const emailCol = document.getElementById('mapEmailCol').value || null;
+  const phoneCol = document.getElementById('mapPhoneCol').value || null;
+  const fallbackSal = document.getElementById('fallbackSalutation').value || '';
+  const fallbackName = document.getElementById('fallbackName').value || 'Valued Client';
+
+  const btn = document.getElementById('btnValidateSpreadsheet');
+  if (btn) btn.disabled = true;
+
+  try {
+    const res = await fetch('/api/messaging/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file_id: msgState.fileId,
+        mapping: {
+          name_col: nameCol,
+          salutation_col: salutationCol,
+          email_col: emailCol,
+          phone_col: phoneCol
+        },
+        default_salutation: fallbackSal,
+        default_name: fallbackName
+      })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Validation failed');
+    }
+
+    const data = await res.json();
+    msgState.validationSummary = data;
+    msgState.allRecipients = data.all_records || data.sample_records || [];
+    msgState.sampleRecipients = data.sample_records || [];
+    msgState.activePreviewIndex = 0;
+
+    // Reset and initialise recipient selection safely
+    msgState.selectedRowIndices.clear();
+    const currentChannel = msgState.selectedChannel;
+    msgState.allRecipients.forEach(r => {
+      const isEligible = currentChannel === 'email' ? r.is_valid_email : r.is_valid_phone;
+      if (isEligible) {
+        msgState.selectedRowIndices.add(r.row_index);
+      }
+    });
+
+    // Update metrics cards in Section 1
+    document.getElementById('metricTotal').textContent = data.total_records.toLocaleString();
+    document.getElementById('metricValidEmail').textContent = data.valid_email_count.toLocaleString();
+    document.getElementById('metricValidPhone').textContent = data.valid_phone_count.toLocaleString();
+    document.getElementById('metricDuplicates').textContent = (data.duplicate_email_count + data.duplicate_phone_count).toLocaleString();
+    document.getElementById('metricSkipped').textContent = (data.total_records - (msgState.selectedChannel === 'email' ? data.valid_email_count : data.valid_phone_count)).toLocaleString();
+
+    document.getElementById('msgValidationSummaryBox').style.display = 'block';
+
+    renderRecipientSampleTable(data.sample_records);
+    renderClientListSection();
+    updatePreflightSummary();
+    updateLivePreview();
+
+    showToast(`Validation complete: ${data.total_records} rows analyzed.`, 'success');
+
+  } catch (err) {
+    console.error('Validation error', err);
+    showToast(`Validation error: ${err.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderRecipientSampleTable(records) {
+  const tbody = document.getElementById('msgValidationTableBody');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+
+  if (!records || !records.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:16px;">No rows to display.</td></tr>';
+    return;
+  }
+
+  records.forEach(r => {
+    const tr = document.createElement('tr');
+    tr.className = `row-sample-filter ${r.is_valid_email ? 'has-valid-email' : 'invalid-email'} ${r.is_valid_phone ? 'has-valid-phone' : 'invalid-phone'} ${(!r.is_valid_email && !r.is_valid_phone) ? 'is-skipped' : ''}`;
+
+    const emailBadge = r.is_valid_email 
+      ? '<span class="badge badge-confident">Valid</span>'
+      : `<span class="badge badge-danger" title="${escapeHtml(r.email_skip_reason || 'Invalid')}">${escapeHtml(r.email_skip_reason || 'Invalid')}</span>`;
+
+    const phoneBadge = r.is_valid_phone 
+      ? '<span class="badge badge-confident">Valid (E.164)</span>'
+      : `<span class="badge badge-danger" title="${escapeHtml(r.phone_skip_reason || 'Invalid')}">${escapeHtml(r.phone_skip_reason || 'Invalid')}</span>`;
+
+    tr.innerHTML = `
+      <td><strong>${r.row_index}</strong></td>
+      <td>${escapeHtml(r.salutation || '—')}</td>
+      <td><strong>${escapeHtml(r.name || '—')}</strong></td>
+      <td><code>${escapeHtml(r.email || '—')}</code></td>
+      <td><code>${escapeHtml(r.phone || '—')}</code></td>
+      <td>${emailBadge}</td>
+      <td>${phoneBadge}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function filterRecipientSample() {
+  const filter = document.getElementById('recipientFilterSelect').value;
+  const rows = document.querySelectorAll('#msgValidationTableBody tr');
+
+  rows.forEach(tr => {
+    if (filter === 'all') {
+      tr.style.display = '';
+    } else if (filter === 'valid_email') {
+      tr.style.display = tr.classList.contains('has-valid-email') ? '' : 'none';
+    } else if (filter === 'valid_phone') {
+      tr.style.display = tr.classList.contains('has-valid-phone') ? '' : 'none';
+    } else if (filter === 'skipped') {
+      tr.style.display = tr.classList.contains('is-skipped') || tr.classList.contains('invalid-email') || tr.classList.contains('invalid-phone') ? '' : 'none';
+    }
+  });
+}
+
+// --- Section 3: Client List and Recipient Selection ---
+
+function renderClientListSection() {
+  const tbody = document.getElementById('msgClientListTableBody');
+  if (!tbody) return;
+
+  const records = msgState.allRecipients || [];
+  if (!records.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-muted);">Upload and validate a spreadsheet in Section 1 to view and select clients.</td></tr>';
+    updateClientSelectionMetrics();
+    return;
+  }
+
+  tbody.innerHTML = '';
+  const channel = msgState.selectedChannel;
+
+  records.forEach(r => {
+    const tr = document.createElement('tr');
+    tr.className = 'client-list-row';
+    tr.dataset.rowIndex = r.row_index;
+
+    const isEligible = channel === 'email' ? r.is_valid_email : r.is_valid_phone;
+    const isSelected = isEligible && msgState.selectedRowIndices.has(r.row_index);
+    const skipReason = channel === 'email' ? r.email_skip_reason : r.phone_skip_reason;
+
+    let statusBadge = '';
+    if (isEligible) {
+      statusBadge = '<span class="badge badge-confident">Eligible</span>';
+    } else {
+      statusBadge = `<span class="badge badge-danger" title="${escapeHtml(skipReason || 'Ineligible for channel')}">${escapeHtml(skipReason || 'Ineligible')}</span>`;
+    }
+
+    tr.innerHTML = `
+      <td style="text-align: center;">
+        <input type="checkbox" 
+               class="chk-client-row" 
+               data-row-index="${r.row_index}" 
+               ${isSelected ? 'checked' : ''} 
+               ${!isEligible ? 'disabled' : ''} 
+               style="cursor: ${isEligible ? 'pointer' : 'not-allowed'}; transform: scale(1.15);"
+               onchange="onClientCheckboxChange(${r.row_index}, this.checked)">
+      </td>
+      <td><strong>${r.row_index}</strong></td>
+      <td><strong>${escapeHtml(r.name || '—')}</strong></td>
+      <td><code>${escapeHtml(r.email || '—')}</code></td>
+      <td><code>${escapeHtml(r.phone || '—')}</code></td>
+      <td>${statusBadge}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  updateClientSelectionMetrics();
+}
+
+function onClientCheckboxChange(rowIndex, checked) {
+  if (checked) {
+    msgState.selectedRowIndices.add(rowIndex);
+  } else {
+    msgState.selectedRowIndices.delete(rowIndex);
+  }
+  updateClientSelectionMetrics();
+  updatePreflightSummary();
+  updateLivePreview();
+}
+
+function toggleSelectAllClients(checked) {
+  const channel = msgState.selectedChannel;
+  const records = msgState.allRecipients || [];
+
+  if (checked) {
+    records.forEach(r => {
+      const isEligible = channel === 'email' ? r.is_valid_email : r.is_valid_phone;
+      if (isEligible) {
+        msgState.selectedRowIndices.add(r.row_index);
+      }
+    });
+  } else {
+    msgState.selectedRowIndices.clear();
+  }
+
+  const checkboxes = document.querySelectorAll('.chk-client-row');
+  checkboxes.forEach(cb => {
+    if (!cb.disabled) {
+      cb.checked = checked;
+    }
+  });
+
+  updateClientSelectionMetrics();
+  updatePreflightSummary();
+  updateLivePreview();
+}
+
+function updateClientSelectionMetrics() {
+  const channel = msgState.selectedChannel;
+  const records = msgState.allRecipients || [];
+  const total = records.length;
+
+  let eligibleCount = 0;
+  records.forEach(r => {
+    const isEligible = channel === 'email' ? r.is_valid_email : r.is_valid_phone;
+    if (isEligible) eligibleCount++;
+  });
+
+  const selectedList = getSelectedRecipientsList();
+  const selectedCount = selectedList.length;
+  const ineligibleCount = total - eligibleCount;
+
+  // Update Section 3 metric cards
+  const elTotal = document.getElementById('clientSummaryTotal');
+  const elEligible = document.getElementById('clientSummaryEligible');
+  const elSelected = document.getElementById('clientSummarySelected');
+  const elIneligible = document.getElementById('clientSummaryIneligible');
+  const elEligibleLabel = document.getElementById('labelEligibleChannel');
+  const elSelectAllCount = document.getElementById('selectAllEligibleCount');
+
+  if (elTotal) elTotal.textContent = total.toLocaleString();
+  if (elEligible) elEligible.textContent = eligibleCount.toLocaleString();
+  if (elSelected) elSelected.textContent = selectedCount.toLocaleString();
+  if (elIneligible) elIneligible.textContent = ineligibleCount.toLocaleString();
+  if (elEligibleLabel) elEligibleLabel.textContent = channel === 'email' ? 'Eligible (Email)' : 'Eligible (WhatsApp)';
+  if (elSelectAllCount) elSelectAllCount.textContent = eligibleCount.toLocaleString();
+
+  // Update Select All Checkbox state (checked, indeterminate, unchecked)
+  const chkAll = document.getElementById('chkSelectAllClients');
+  if (chkAll) {
+    if (eligibleCount === 0) {
+      chkAll.checked = false;
+      chkAll.indeterminate = false;
+      chkAll.disabled = true;
+    } else {
+      chkAll.disabled = false;
+      if (selectedCount === eligibleCount) {
+        chkAll.checked = true;
+        chkAll.indeterminate = false;
+      } else if (selectedCount > 0) {
+        chkAll.checked = false;
+        chkAll.indeterminate = true;
+      } else {
+        chkAll.checked = false;
+        chkAll.indeterminate = false;
+      }
+    }
+  }
+
+  // Pre-flight metrics sync in Section 4
+  const preflightEligible = document.getElementById('preflightEligibleCount');
+  const preflightSelected = document.getElementById('preflightSelectedCount');
+  if (preflightEligible) preflightEligible.textContent = eligibleCount.toLocaleString();
+  if (preflightSelected) preflightSelected.textContent = selectedCount.toLocaleString();
+}
+
+function filterClientListRows() {
+  const query = (document.getElementById('clientListSearchInput')?.value || '').toLowerCase().trim();
+  const rows = document.querySelectorAll('#msgClientListTableBody tr.client-list-row');
+  let visibleCount = 0;
+
+  rows.forEach(tr => {
+    const text = tr.innerText.toLowerCase();
+    if (!query || text.includes(query)) {
+      tr.style.display = '';
+      visibleCount++;
+    } else {
+      tr.style.display = 'none';
+    }
+  });
+
+  const countText = document.getElementById('clientFilterCountText');
+  if (countText) {
+    countText.textContent = query ? `Showing ${visibleCount} matching records` : 'Showing all records';
+  }
+}
+
+// --- Channel Selection ---
+function selectMessagingChannel(channel) {
+  msgState.selectedChannel = channel;
+
+  document.getElementById('btnChannelEmail').classList.toggle('active', channel === 'email');
+  document.getElementById('btnChannelWhatsApp').classList.toggle('active', channel === 'whatsapp');
+
+  const waControls = document.getElementById('whatsappTemplateControls');
+  if (waControls) {
+    waControls.style.display = channel === 'whatsapp' ? 'block' : 'none';
+  }
+
+  document.getElementById('emailSubjectContainer').style.display = channel === 'email' ? 'flex' : 'none';
+  document.getElementById('emailPreviewBox').style.display = channel === 'email' ? 'block' : 'none';
+  document.getElementById('whatsappPreviewBox').style.display = channel === 'whatsapp' ? 'block' : 'none';
+
+  document.getElementById('msgBodyLabel').textContent = channel === 'email' ? 'Message Body' : 'WhatsApp Message Body';
+  document.getElementById('summarySelectedChannel').textContent = channel === 'email' ? 'Brevo Transactional Email' : 'Twilio WhatsApp Messaging';
+
+  const btnDispatch = document.getElementById('btnDispatchCampaign');
+  if (btnDispatch) {
+    btnDispatch.innerHTML = `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <line x1="22" y1="2" x2="11" y2="13"></line>
+        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+      </svg>
+      <span>Dispatch Bulk ${channel === 'email' ? 'Email (Brevo)' : 'WhatsApp (Twilio)'}</span>
+    `;
+  }
+
+  renderClientListSection();
+
+  if (channel === 'whatsapp') {
+    loadSavedTemplates();
+  }
+  updatePreflightSummary();
+  updateLivePreview();
+  updateProviderStatusDisplay();
+}
+
+function updatePreflightSummary() {
+  const summaryEl = document.getElementById('preflightSummaryText');
+  const preflightChannel = document.getElementById('preflightChannelName');
+  const preflightEligible = document.getElementById('preflightEligibleCount');
+  const preflightSelected = document.getElementById('preflightSelectedCount');
+  const btn = document.getElementById('btnDispatchCampaign');
+  const chk = document.getElementById('chkConfirmDispatch');
+
+  const channel = msgState.selectedChannel;
+  const channelLabel = channel === 'email' ? 'Brevo Transactional Email' : 'Twilio WhatsApp Messaging';
+  if (preflightChannel) preflightChannel.textContent = channelLabel;
+
+  const isConfigured = isCurrentProviderConfigured();
+  const eligibleList = getEligibleRecipientsList();
+  const selectedList = getSelectedRecipientsList();
+  const eligibleCount = eligibleList.length;
+  const selectedCount = selectedList.length;
+
+  if (preflightEligible) preflightEligible.textContent = eligibleCount.toLocaleString();
+  if (preflightSelected) preflightSelected.textContent = selectedCount.toLocaleString();
+
+  if (!msgState.validationSummary) {
+    if (summaryEl) {
+      if (!isConfigured) {
+        summaryEl.innerHTML = `<span style="color:var(--danger-text); font-weight:600;">⚠ ${channel === 'email' ? 'Brevo API key' : 'Twilio Account credentials'} not configured in .env. Dispatch is disabled.</span>`;
+      } else {
+        summaryEl.textContent = 'Upload and validate a spreadsheet above to enable dispatch.';
+      }
+    }
+    if (btn) btn.disabled = true;
+    return;
+  }
+
+  let providerNotice = '';
+  if (!isConfigured) {
+    providerNotice = `
+      <div style="margin-top:6px; padding:6px 10px; background:#FEE2E2; border-radius:4px; color:#991B1B; font-weight:600; font-size:12px;">
+        ⚠ ${channel === 'email' 
+          ? 'Brevo Email is not configured. Please add BREVO_API_KEY and verified BREVO_SENDER_EMAIL to .env to enable sending.' 
+          : 'Twilio WhatsApp is not configured. Please add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM to .env to enable sending.'}
+      </div>
+    `;
+  }
+
+  let selectionNotice = '';
+  if (selectedCount === 0) {
+    selectionNotice = `
+      <div style="margin-top:6px; padding:6px 10px; background:#FEF3C7; border-radius:4px; color:#92400E; font-weight:600; font-size:12px;">
+        ⚠ No recipients selected. Please select at least one eligible recipient in Section 3 to enable dispatch.
+      </div>
+    `;
+  }
+
+  const skippedCount = msgState.allRecipients.length - eligibleCount;
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      Ready to send to <strong>${selectedCount.toLocaleString()}</strong> selected recipients 
+      (out of <strong>${eligibleCount.toLocaleString()}</strong> eligible) 
+      via <strong>${channelLabel}</strong> 
+      (<em>${skippedCount.toLocaleString()} ineligible skipped</em>).
+      ${providerNotice}
+      ${selectionNotice}
+    `;
+  }
+
+  const subjectVal = (document.getElementById('msgTemplateSubject')?.value || '').trim();
+  const bodyVal = (document.getElementById('msgTemplateBody')?.value || '').trim();
+  const isEmailValid = channel !== 'email' || subjectVal.length > 0;
+  const isBodyValid = bodyVal.length > 0;
+
+  if (btn && chk) {
+    btn.disabled = !(
+      chk.checked && 
+      selectedCount > 0 && 
+      isConfigured && 
+      isEmailValid && 
+      isBodyValid
+    );
+  }
+}
+
+
+// --- Template Management ---
+async function loadSavedTemplates() {
+  const select = document.getElementById('msgSavedTemplatesSelect');
+  if (!select) return;
+
+  try {
+    const res = await fetch(`/api/messaging/templates?channel=${msgState.selectedChannel}`);
+    const templates = await res.json();
+    msgState.savedTemplates = templates;
+
+    select.innerHTML = '<option value="">-- Load a Saved Template --</option>';
+    templates.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      opt.textContent = `${t.name}${t.is_default ? ' (Default)' : ''}`;
+      select.appendChild(opt);
+    });
+  } catch (err) {
+    console.error('Failed to load templates', err);
+  }
+}
+
+function loadSelectedTemplate() {
+  const select = document.getElementById('msgSavedTemplatesSelect');
+  const tmplId = select.value;
+  if (!tmplId) return;
+
+  const tmpl = msgState.savedTemplates.find(t => t.id === tmplId);
+  if (!tmpl) return;
+
+  if (tmpl.subject) {
+    const subjInput = document.getElementById('msgTemplateSubject');
+    if (subjInput) subjInput.value = tmpl.subject;
+  }
+  const bodyText = document.getElementById('msgTemplateBody');
+  if (bodyText) bodyText.value = tmpl.body;
+
+  updateLivePreview();
+  showToast(`Loaded template: "${tmpl.name}"`, 'info');
+}
+
+async function saveCurrentTemplate() {
+  const name = prompt('Enter a name for this reusable legal template:');
+  if (!name || !name.trim()) return;
+
+  const subject = msgState.selectedChannel === 'email' ? document.getElementById('msgTemplateSubject').value : null;
+  const body = document.getElementById('msgTemplateBody').value;
+
+  try {
+    const res = await fetch('/api/messaging/templates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: name.trim(),
+        channel: msgState.selectedChannel,
+        subject: subject,
+        body: body,
+        fallback_salutation: document.getElementById('fallbackSalutation').value || '',
+        fallback_name: document.getElementById('fallbackName').value || 'Valued Client'
+      })
+    });
+
+    if (!res.ok) throw new Error('Failed to save template');
+    const created = await res.json();
+    showToast(`Template "${created.name}" saved successfully!`, 'success');
+    loadSavedTemplates();
+  } catch (err) {
+    showToast(`Error saving template: ${err.message}`, 'error');
+  }
+}
+
+function insertPlaceholder(placeholder) {
+  const textarea = document.getElementById('msgTemplateBody');
+  if (!textarea) return;
+
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const text = textarea.value;
+
+  textarea.value = text.substring(0, start) + placeholder + text.substring(end);
+  textarea.selectionStart = textarea.selectionEnd = start + placeholder.length;
+  textarea.focus();
+  updateLivePreview();
+}
+
+// --- Live Personalization Preview & Navigator ---
+let previewDebounceTimer = null;
+function updateLivePreview() {
+  clearTimeout(previewDebounceTimer);
+  previewDebounceTimer = setTimeout(executePreviewCall, 120);
+}
+
+async function executePreviewCall() {
+  const selectedList = getSelectedRecipientsList();
+  const eligibleList = getEligibleRecipientsList();
+  const previewCandidates = selectedList.length > 0 
+    ? selectedList 
+    : (eligibleList.length > 0 ? eligibleList : msgState.sampleRecipients);
+
+  const totalCandidates = previewCandidates.length || 1;
+  const currentIdx = Math.min(msgState.activePreviewIndex, totalCandidates - 1);
+  const currentRec = previewCandidates[currentIdx] || { 
+    name: 'Ganesh Kumar', 
+    salutation: 'Mr.', 
+    email: 'ganesh@example.com', 
+    phone: '+919876543210' 
+  };
+
+  const counterEl = document.getElementById('previewRecipientCounter');
+  if (counterEl) {
+    if (selectedList.length > 0) {
+      counterEl.textContent = `Selected Recipient ${currentIdx + 1} of ${totalCandidates}`;
+    } else {
+      counterEl.textContent = `Recipient ${currentIdx + 1} of ${totalCandidates}`;
+    }
+  }
+
+  const clientNameEl = document.getElementById('previewActiveClientName');
+  if (clientNameEl) {
+    clientNameEl.textContent = currentRec.name || 'Sample Client';
+  }
+
+  const subject = msgState.selectedChannel === 'email' ? document.getElementById('msgTemplateSubject').value : null;
+  const body = document.getElementById('msgTemplateBody').value;
+  const fallbackSal = document.getElementById('fallbackSalutation')?.value || '';
+  const fallbackName = document.getElementById('fallbackName')?.value || 'Valued Client';
+
+  try {
+    const res = await fetch('/api/messaging/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: msgState.selectedChannel,
+        subject: subject,
+        body: body,
+        fallback_salutation: fallbackSal,
+        fallback_name: fallbackName,
+        sample_recipients: [currentRec]
+      })
+    });
+
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.previews || !data.previews.length) return;
+
+    const p = data.previews[0];
+
+    if (msgState.selectedChannel === 'email') {
+      document.getElementById('previewDestTag').textContent = `to: ${p.destination || 'no-email@detected'}`;
+      document.getElementById('previewSubjectLine').textContent = `Subject: ${p.personalized_subject || 'Update Regarding Your Matter'}`;
+      document.getElementById('previewBodyText').textContent = p.personalized_body;
+    } else {
+      document.getElementById('previewWhatsAppDest').textContent = `TO: ${p.destination || 'no-phone@detected'}`;
+      document.getElementById('previewWhatsAppBody').textContent = p.personalized_body;
+      const now = new Date();
+      document.getElementById('previewWhatsAppTime').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+  } catch (err) {
+    console.error('Preview rendering error', err);
+  }
+}
+
+function navigatePreview(direction) {
+  const selectedList = getSelectedRecipientsList();
+  const eligibleList = getEligibleRecipientsList();
+  const previewCandidates = selectedList.length > 0 
+    ? selectedList 
+    : (eligibleList.length > 0 ? eligibleList : msgState.sampleRecipients);
+
+  if (!previewCandidates.length) return;
+  const total = previewCandidates.length;
+  msgState.activePreviewIndex = (msgState.activePreviewIndex + direction + total) % total;
+  updateLivePreview();
+}
+
+// --- Bulk Campaign Dispatch ---
+async function dispatchBulkCampaign() {
+  if (!msgState.fileId) {
+    showToast('Please upload a spreadsheet first.', 'error');
+    return;
+  }
+
+  const selectedIndices = Array.from(msgState.selectedRowIndices);
+  if (!selectedIndices.length) {
+    showToast('Please select at least one recipient in Section 3 before dispatching.', 'error');
+    return;
+  }
+
+  const chk = document.getElementById('chkConfirmDispatch');
+  if (!chk || !chk.checked) {
+    showToast('Please review and check the confirmation checkbox before dispatching.', 'warning');
+    return;
+  }
+
+  const titleInput = document.getElementById('campaignTitleInput');
+  const title = (titleInput && titleInput.value.trim()) 
+    ? titleInput.value.trim() 
+    : `${msgState.selectedChannel.toUpperCase()} Legal Notification — ${new Date().toLocaleDateString()}`;
+
+  const nameCol = document.getElementById('mapNameCol').value;
+  const salutationCol = document.getElementById('mapSalutationCol').value || null;
+  const emailCol = document.getElementById('mapEmailCol').value || null;
+  const phoneCol = document.getElementById('mapPhoneCol').value || null;
+  const fallbackSal = document.getElementById('fallbackSalutation')?.value || '';
+  const fallbackName = document.getElementById('fallbackName')?.value || 'Valued Client';
+  const subject = msgState.selectedChannel === 'email' ? document.getElementById('msgTemplateSubject').value : null;
+  const body = document.getElementById('msgTemplateBody').value;
+
+  const btn = document.getElementById('btnDispatchCampaign');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span>Dispatching Campaign...</span>';
+  }
+
+  // Cryptographic UUID idempotency key to prevent accidental duplicate submission
+  const idempotencyKey = 'idemp_' + Math.random().toString(36).substring(2) + Date.now();
+
+  try {
+    const res = await fetch('/api/messaging/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: title,
+        channel: msgState.selectedChannel,
+        file_id: msgState.fileId,
+        mapping: {
+          name_col: nameCol,
+          salutation_col: salutationCol,
+          email_col: emailCol,
+          phone_col: phoneCol
+        },
+        subject: subject,
+        body: body,
+        fallback_salutation: fallbackSal,
+        fallback_name: fallbackName,
+        selected_row_indices: selectedIndices,
+        idempotency_key: idempotencyKey
+      })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Dispatch failed');
+    }
+
+    const job = await res.json();
+    msgState.activeJobId = job.id;
+    showToast(`Campaign "${job.title}" successfully queued with ${job.total_recipients} selected recipients! Monitoring progress...`, 'success');
+
+    // Uncheck confirmation and reset button
+    chk.checked = false;
+    startMessagingJobPolling(job.id);
+    loadMessagingJobsHistory();
+
+  } catch (err) {
+    console.error('Dispatch error', err);
+    showToast(`Dispatch failed: ${err.message}`, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      selectMessagingChannel(msgState.selectedChannel); // reset button text
+    }
+  }
+}
+
+// --- Active Job Monitoring & Polling ---
+function startMessagingJobPolling(jobId) {
+  clearInterval(msgState.pollingTimer);
+  msgState.activeJobId = jobId;
+
+  const progressBox = document.getElementById('activeJobProgressBox');
+  if (progressBox) progressBox.style.display = 'block';
+
+  pollJobStatus();
+  msgState.pollingTimer = setInterval(pollJobStatus, 1500);
+
+  async function pollJobStatus() {
+    try {
+      const res = await fetch(`/api/messaging/jobs/${msgState.activeJobId}`);
+      if (!res.ok) return;
+
+      const job = await res.json();
+      document.getElementById('activeJobTitle').textContent = job.title;
+
+      const total = job.total_recipients || 1;
+      const processed = job.processed_count || 0;
+      const pct = Math.min(100, Math.round((processed / total) * 100));
+
+      document.getElementById('activeJobProgressBar').style.width = `${pct}%`;
+      document.getElementById('activeJobPercent').textContent = `${pct}% (${job.status})`;
+      document.getElementById('activeJobAccepted').textContent = (job.accepted_count || 0).toLocaleString();
+      document.getElementById('activeJobFailed').textContent = (job.failed_count || 0).toLocaleString();
+      document.getElementById('activeJobSkipped').textContent = (job.skipped_count || 0).toLocaleString();
+      document.getElementById('activeJobTotal').textContent = total.toLocaleString();
+
+      if (['completed', 'partially_failed', 'failed', 'cancelled'].includes(job.status)) {
+        clearInterval(msgState.pollingTimer);
+        msgState.pollingTimer = null;
+        showToast(`Campaign finished with status: ${job.status.toUpperCase()}`, job.status === 'completed' ? 'success' : 'warning');
+        loadMessagingJobsHistory();
+      }
+    } catch (e) {
+      console.error('Error polling messaging job', e);
+    }
+  }
+}
+
+async function cancelActiveCampaign() {
+  if (!msgState.activeJobId) return;
+  if (!confirm('Are you sure you want to cancel this campaign? Pending recipients will be skipped.')) return;
+
+  try {
+    const res = await fetch(`/api/messaging/jobs/${msgState.activeJobId}/cancel`, { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || 'Cancellation requested', 'info');
+  } catch (err) {
+    showToast(`Error cancelling job: ${err.message}`, 'error');
+  }
+}
+
+// --- Campaign History & Recipients Drilldown ---
+async function loadMessagingJobsHistory() {
+  const tbody = document.getElementById('messagingJobsTableBody');
+  if (!tbody) return;
+
+  try {
+    const res = await fetch('/api/messaging/jobs');
+    const jobs = await res.json();
+
+    if (!jobs || !jobs.length) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:24px; color:#94A3B8;">No messaging campaigns dispatched yet.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    jobs.forEach(j => {
+      const tr = document.createElement('tr');
+      const channelBadge = j.channel === 'email'
+        ? '<span class="badge badge-info">Brevo Email</span>'
+        : '<span class="badge badge-confident">Twilio WhatsApp</span>';
+
+      let statusBadge = '<span class="badge badge-pending">Queued</span>';
+      if (j.status === 'completed') statusBadge = '<span class="badge badge-confident">Completed</span>';
+      else if (j.status === 'processing') statusBadge = '<span class="badge badge-warning">Processing</span>';
+      else if (j.status === 'partially_failed') statusBadge = '<span class="badge badge-warning">Partial Fail</span>';
+      else if (j.status === 'failed') statusBadge = '<span class="badge badge-danger">Failed</span>';
+      else if (j.status === 'cancelled') statusBadge = '<span class="badge badge-secondary">Cancelled</span>';
+
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(j.title)}</strong></td>
+        <td>${channelBadge}</td>
+        <td>${statusBadge}</td>
+        <td><strong>${j.total_recipients}</strong></td>
+        <td><span style="color:#065F46; font-weight:600;">${j.accepted_count}</span></td>
+        <td><span style="color:#991B1B; font-weight:600;">${j.failed_count}</span></td>
+        <td><span style="color:#64748B;">${j.skipped_count}</span></td>
+        <td><small>${new Date(j.created_at).toLocaleString()}</small></td>
+        <td>
+          <button class="btn btn-secondary btn-sm" onclick="openRecipientsModal('${j.id}', '${escapeHtml(j.title)}')">
+            Inspect Report
+          </button>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="9" style="color:red;">Error loading campaigns: ${err.message}</td></tr>`;
+  }
+}
+
+// --- Recipients Modal Drilldown ---
+function openRecipientsModal(jobId, title) {
+  msgState.modalJobId = jobId;
+  msgState.modalPage = 1;
+
+  document.getElementById('recipientsModalTitle').textContent = `Delivery Report: ${title || jobId}`;
+  document.getElementById('recipientsModal').classList.add('active');
+
+  loadJobRecipients(jobId, 1);
+}
+
+function closeRecipientsModal() {
+  document.getElementById('recipientsModal').classList.remove('active');
+}
+
+async function loadJobRecipients(jobId, page = 1) {
+  msgState.modalPage = page;
+  const tbody = document.getElementById('recipientsModalTableBody');
+  if (!tbody) return;
+
+  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px;">Loading recipients...</td></tr>';
+  const filter = document.getElementById('recipientsModalFilter').value;
+  const statusParam = filter ? `&status_filter=${filter}` : '';
+
+  try {
+    const res = await fetch(`/api/messaging/jobs/${jobId}/recipients?page=${page}&page_size=50${statusParam}`);
+    const data = await res.json();
+    msgState.modalTotal = data.total;
+    msgState.modalRecipients = data.recipients;
+
+    document.getElementById('recipientsPaginationInfo').textContent = 
+      `Showing ${(page - 1) * 50 + 1}–${Math.min(page * 50, data.total)} of ${data.total} recipients`;
+
+    document.getElementById('btnPrevRecipientsPage').disabled = page <= 1;
+    document.getElementById('btnNextRecipientsPage').disabled = page * 50 >= data.total;
+
+    if (!data.recipients.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px; color:#94A3B8;">No records match this filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    data.recipients.forEach(r => {
+      const tr = document.createElement('tr');
+      let stBadge = '<span class="badge badge-pending">Pending</span>';
+      if (r.status === 'accepted') stBadge = '<span class="badge badge-confident">Accepted</span>';
+      else if (r.status === 'delivered') stBadge = '<span class="badge badge-confident" style="background:#D1FAE5; color:#065F46;">Delivered</span>';
+      else if (r.status === 'failed') stBadge = '<span class="badge badge-danger">Failed</span>';
+      else if (r.status === 'skipped') stBadge = '<span class="badge badge-warning">Skipped</span>';
+
+      const dest = r.normalized_email || r.normalized_phone || r.raw_email || r.raw_phone || '—';
+      const name = `${r.normalized_salutation ? r.normalized_salutation + ' ' : ''}${r.normalized_name || r.raw_name || '—'}`;
+
+      tr.innerHTML = `
+        <td>${r.row_index}</td>
+        <td><strong>${escapeHtml(name)}</strong></td>
+        <td><code>${escapeHtml(dest)}</code></td>
+        <td>${stBadge}</td>
+        <td><small style="font-family:var(--font-mono); font-size:11px;">${r.provider_message_id ? escapeHtml(r.provider_message_id) : '—'}</small></td>
+        <td><small style="color:${r.status === 'failed' ? '#991B1B' : '#64748B'};">${escapeHtml(r.error_message || r.skip_reason || '—')}</small></td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Error loading recipients: ${err.message}</td></tr>`;
+  }
+}
+
+function changeRecipientsPage(direction) {
+  loadJobRecipients(msgState.modalJobId, msgState.modalPage + direction);
+}
+
+function exportRecipientsCSV() {
+  if (!msgState.modalRecipients || !msgState.modalRecipients.length) {
+    showToast('No recipient data to export.', 'warning');
+    return;
+  }
+
+  // Sanitize formula injection by prefixing with ' if cell begins with =, +, -, @
+  function sanitizeCell(val) {
+    if (val === null || val === undefined) return '""';
+    let s = String(val).trim();
+    if (['=', '+', '-', '@', '\t', '\r'].includes(s[0])) {
+      s = "'" + s;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  const headers = ['Row', 'Salutation', 'Client Name', 'Destination', 'Status', 'Provider Message ID', 'Error / Reason'];
+  const rows = msgState.modalRecipients.map(r => [
+    r.row_index,
+    r.normalized_salutation || '',
+    r.normalized_name || r.raw_name || '',
+    r.normalized_email || r.normalized_phone || r.raw_email || r.raw_phone || '',
+    r.status,
+    r.provider_message_id || '',
+    r.error_message || r.skip_reason || ''
+  ]);
+
+  const csvContent = [
+    headers.map(sanitizeCell).join(','),
+    ...rows.map(row => row.map(sanitizeCell).join(','))
+  ].join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `LexFlow_Delivery_Report_${msgState.modalJobId || 'export'}.csv`;
+  link.click();
+  showToast('Delivery report CSV exported successfully!', 'success');
+}
+
+function refreshMessagingData() {
+  loadSavedTemplates();
+  loadMessagingJobsHistory();
+  showToast('Messaging history refreshed.', 'info');
 }

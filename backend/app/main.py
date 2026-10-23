@@ -7,9 +7,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
 from backend.app.config import settings
-from backend.app.database import init_db
-from backend.app.routes import pdf_jobs, documents, viewer
+from backend.app.database import init_db, SessionLocal
+from backend.app.routes import pdf_jobs, documents, viewer, messaging
 from backend.app.ocr_engine import is_tesseract_available
+from backend.app.messaging.templates_seed import seed_default_templates
+from backend.app.messaging.worker import recover_interrupted_jobs
 
 # Configure root logging
 logging.basicConfig(
@@ -22,14 +24,24 @@ logger = logging.getLogger("lexflow.app")
 async def lifespan(app: FastAPI):
     logger.info("Initializing LexFlow database schema...")
     init_db()
+    
+    # Seed default messaging templates and recover interrupted jobs
+    db = SessionLocal()
+    try:
+        seed_default_templates(db)
+    finally:
+        db.close()
+    
+    recover_interrupted_jobs()
+
     tess_status = "Available" if is_tesseract_available() else "Not Installed (Using Test Fallback)"
     logger.info(f"LexFlow backend initialized. Tesseract status: {tess_status}")
     yield
 
 app = FastAPI(
     title="LexFlow Legal Document Suite",
-    description="Bulk PDF Case Splitter and Secure Document Link Generator API",
-    version="1.0.0",
+    description="Bulk PDF Case Splitter & Bulk Personalized Messaging API",
+    version="1.1.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     lifespan=lifespan
@@ -48,6 +60,8 @@ app.add_middleware(
 app.include_router(pdf_jobs.router)
 app.include_router(documents.router)
 app.include_router(viewer.router)
+app.include_router(messaging.router)
+
 
 # Health & Diagnostics
 @app.get("/api/health")
@@ -67,6 +81,11 @@ if (frontend_dir / "css").exists():
     app.mount("/css", StaticFiles(directory=str(frontend_dir / "css")), name="css")
 if (frontend_dir / "js").exists():
     app.mount("/js", StaticFiles(directory=str(frontend_dir / "js")), name="js")
+
+# Mount demo_samples for convenient testing of client spreadsheet
+demo_samples_dir = settings.PROJECT_ROOT / "demo_samples"
+if demo_samples_dir.exists():
+    app.mount("/demo_samples", StaticFiles(directory=str(demo_samples_dir)), name="demo_samples")
 
 # Serve Index HTML
 @app.get("/")

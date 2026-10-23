@@ -123,3 +123,174 @@ class AuditLogResponse(BaseModel):
     timestamp: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# --- Messaging Schemas (Email & WhatsApp) ---
+
+class ColumnMapping(BaseModel):
+    name_col: str
+    email_col: Optional[str] = None
+    phone_col: Optional[str] = None
+    salutation_col: Optional[str] = None
+
+class SpreadsheetUploadResponse(BaseModel):
+    file_id: str
+    filename: str
+    file_size: int
+    total_rows: int
+    columns: List[str]
+    sample_rows: List[dict]
+    suggested_mapping: ColumnMapping
+
+class ValidationRequest(BaseModel):
+    file_id: str
+    mapping: ColumnMapping
+    default_salutation: Optional[str] = ""
+    default_name: Optional[str] = "Valued Client"
+
+class RecipientValidationPreview(BaseModel):
+    row_index: int
+    name: str
+    salutation: str
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    is_valid_email: bool
+    is_valid_phone: bool
+    email_skip_reason: Optional[str] = None
+    phone_skip_reason: Optional[str] = None
+    is_duplicate_email: bool = False
+    is_duplicate_phone: bool = False
+
+class ValidationSummaryResponse(BaseModel):
+    total_records: int
+    valid_email_count: int
+    valid_phone_count: int
+    duplicate_email_count: int
+    duplicate_phone_count: int
+    missing_email_count: int
+    missing_phone_count: int
+    missing_name_count: int
+    sample_records: List[RecipientValidationPreview]
+    all_records: Optional[List[RecipientValidationPreview]] = None
+    skipped_records: List[RecipientValidationPreview]
+
+# Template Schemas
+class TemplateBase(BaseModel):
+    name: str
+    channel: str # 'email' or 'whatsapp'
+    subject: Optional[str] = None
+    body: str
+    fallback_salutation: Optional[str] = ""
+    fallback_name: Optional[str] = "Valued Client"
+    is_default: bool = False
+
+class TemplateCreate(TemplateBase):
+    pass
+
+class TemplateUpdate(BaseModel):
+    name: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    fallback_salutation: Optional[str] = None
+    fallback_name: Optional[str] = None
+    is_default: Optional[bool] = None
+
+class TemplateResponse(TemplateBase):
+    id: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+# Personalization & Preview Schemas
+class PreviewRequest(BaseModel):
+    channel: str # 'email' or 'whatsapp'
+    subject: Optional[str] = None
+    body: str
+    fallback_salutation: Optional[str] = ""
+    fallback_name: Optional[str] = "Valued Client"
+    sample_recipients: List[dict]
+
+class RenderedPreviewItem(BaseModel):
+    row_index: int
+    raw_name: str
+    salutation: str
+    name: str
+    destination: str # email address or phone
+    personalized_subject: Optional[str] = None
+    personalized_body: str
+    html_rendered_body: Optional[str] = None
+    is_valid: bool
+    skip_reason: Optional[str] = None
+
+class PreviewResponse(BaseModel):
+    channel: str
+    total_previews: int
+    previews: List[RenderedPreviewItem]
+
+# Job Schemas
+class MessagingJobCreateRequest(BaseModel):
+    title: str
+    channel: str # 'email' or 'whatsapp'
+    file_id: str
+    mapping: ColumnMapping
+    template_id: Optional[str] = None
+    subject: Optional[str] = None
+    body: str
+    fallback_salutation: Optional[str] = ""
+    fallback_name: Optional[str] = "Valued Client"
+    selected_row_indices: Optional[List[int]] = None
+    idempotency_key: Optional[str] = None
+
+class MessagingJobResponse(BaseModel):
+    id: str
+    title: str
+    channel: str
+    status: str
+    total_recipients: int
+    valid_recipients: int
+    processed_count: int
+    accepted_count: int
+    delivered_count: int
+    failed_count: int
+    skipped_count: int
+    template_subject: Optional[str] = None
+    source_filename: Optional[str] = None
+    error_message: Optional[str] = None
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+class MessagingRecipientResponse(BaseModel):
+    id: str
+    job_id: str
+    row_index: int
+    raw_name: Optional[str] = None
+    raw_salutation: Optional[str] = None
+    raw_email: Optional[str] = None
+    raw_phone: Optional[str] = None
+    normalized_name: Optional[str] = None
+    normalized_salutation: Optional[str] = None
+    normalized_email: Optional[str] = None
+    normalized_phone: Optional[str] = None
+    personalized_subject: Optional[str] = None
+    personalized_body: Optional[str] = None
+    status: str
+    is_valid_for_channel: bool
+    skip_reason: Optional[str] = None
+    error_message: Optional[str] = None
+    provider_message_id: Optional[str] = None
+    retry_count: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+class PaginatedRecipientsResponse(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    recipients: List[MessagingRecipientResponse]
+

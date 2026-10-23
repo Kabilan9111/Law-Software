@@ -106,3 +106,89 @@ class AuditLog(Base):
     user_agent = Column(String(255), nullable=True)
     details = Column(Text, nullable=True) # JSON payload
     timestamp = Column(DateTime, default=utc_now, index=True)
+
+
+class MessageTemplate(Base):
+    __tablename__ = "message_templates"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False) # 'email' or 'whatsapp'
+    subject = Column(String(255), nullable=True) # for email
+    body = Column(Text, nullable=False)
+    fallback_salutation = Column(String(50), default="")
+    fallback_name = Column(String(100), default="Valued Client")
+    is_default = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class MessagingJob(Base):
+    __tablename__ = "messaging_jobs"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    title = Column(String(255), nullable=False)
+    channel = Column(String(20), nullable=False, index=True) # 'email' or 'whatsapp'
+    status = Column(String(50), default="draft", index=True)
+    # draft, queued, processing, completed, partially_failed, failed, cancelled
+    total_recipients = Column(Integer, default=0)
+    valid_recipients = Column(Integer, default=0)
+    processed_count = Column(Integer, default=0)
+    accepted_count = Column(Integer, default=0)
+    delivered_count = Column(Integer, default=0)
+    failed_count = Column(Integer, default=0)
+    skipped_count = Column(Integer, default=0)
+    
+    template_id = Column(String(36), nullable=True)
+    template_subject = Column(String(255), nullable=True)
+    template_body = Column(Text, nullable=False)
+    fallback_salutation = Column(String(50), default="")
+    fallback_name = Column(String(100), default="Valued Client")
+    
+    idempotency_key = Column(String(128), unique=True, index=True, nullable=True)
+    source_filename = Column(String(255), nullable=True)
+    column_mapping_json = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    
+    created_at = Column(DateTime, default=utc_now)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+    recipients = relationship("MessagingRecipient", back_populates="job", cascade="all, delete-orphan", order_by="MessagingRecipient.row_index")
+
+
+class MessagingRecipient(Base):
+    __tablename__ = "messaging_recipients"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    job_id = Column(String(36), ForeignKey("messaging_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    row_index = Column(Integer, default=0)
+    
+    raw_name = Column(String(255), nullable=True)
+    raw_salutation = Column(String(100), nullable=True)
+    raw_email = Column(String(255), nullable=True)
+    raw_phone = Column(String(100), nullable=True)
+    
+    normalized_name = Column(String(255), nullable=True)
+    normalized_salutation = Column(String(100), nullable=True)
+    normalized_email = Column(String(255), nullable=True)
+    normalized_phone = Column(String(100), nullable=True)
+    
+    personalized_subject = Column(String(255), nullable=True)
+    personalized_body = Column(Text, nullable=True)
+    
+    status = Column(String(50), default="pending", index=True)
+    # pending, accepted, sent, delivered, failed, skipped
+    is_valid_for_channel = Column(Boolean, default=True)
+    skip_reason = Column(String(255), nullable=True)
+    error_message = Column(Text, nullable=True)
+    
+    provider_message_id = Column(String(255), nullable=True, index=True)
+    provider_response = Column(Text, nullable=True)
+    retry_count = Column(Integer, default=0)
+    
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    job = relationship("MessagingJob", back_populates="recipients")
+
