@@ -1,7 +1,7 @@
 import uuid
 import logging
 import httpx
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from backend.app.config import settings
 
 logger = logging.getLogger("lexflow.messaging.brevo")
@@ -35,7 +35,8 @@ class BrevoEmailProvider:
         to_name: str,
         subject: str,
         html_content: str,
-        text_content: Optional[str] = None
+        text_content: Optional[str] = None,
+        attachments: Optional[List[Dict[str, str]]] = None
     ) -> Dict[str, Any]:
         """
         Dispatches a transactional email through Brevo API.
@@ -82,6 +83,15 @@ class BrevoEmailProvider:
         }
         if text_content:
             payload["textContent"] = text_content
+        if attachments:
+            payload["attachment"] = [
+                {
+                    "name": att["name"],
+                    "content": att["content"]
+                }
+                for att in attachments
+                if "content" in att and "name" in att
+            ]
 
         try:
             with httpx.Client(timeout=15.0) as client:

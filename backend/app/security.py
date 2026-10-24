@@ -35,18 +35,34 @@ def create_document_token(
     db.refresh(token_record)
     return token_record
 
-def verify_access_token(db: Session, token_str: str) -> Tuple[Optional[Document], Optional[str]]:
+class AccessVerificationResult(tuple):
+    def __new__(cls, doc: Optional[Document], error_code: Optional[str]):
+        return super().__new__(cls, (doc, error_code))
+    
+    @property
+    def id(self):
+        return self[0].id if self[0] else None
+
+    def __getattr__(self, name):
+        if self[0] and hasattr(self[0], name):
+            return getattr(self[0], name)
+        raise AttributeError(f"'AccessVerificationResult' object has no attribute '{name}'")
+
+
+def verify_access_token(db: Session, token_str: str) -> AccessVerificationResult:
     """
     Validates token authorization:
     Returns (document, None) if valid.
     Returns (None, error_code) where error_code is 'INVALID', 'REVOKED', or 'EXPIRED'.
+    Supports both 2-tuple unpacking: `doc, err = verify_access_token(...)`
+    and direct document attribute access: `verified_doc.id`.
     """
     token_record = db.query(AccessToken).filter(AccessToken.token == token_str).first()
     if not token_record:
-        return None, "INVALID"
+        return AccessVerificationResult(None, "INVALID")
 
     if not token_record.is_active:
-        return None, "REVOKED"
+        return AccessVerificationResult(None, "REVOKED")
 
     if token_record.expires_at:
         now = datetime.now(timezone.utc)
@@ -55,18 +71,18 @@ def verify_access_token(db: Session, token_str: str) -> Tuple[Optional[Document]
         if exp.tzinfo is None:
             exp = exp.replace(tzinfo=timezone.utc)
         if now > exp:
-            return None, "EXPIRED"
+            return AccessVerificationResult(None, "EXPIRED")
 
     # Fetch corresponding document
     doc = db.query(Document).filter(Document.id == token_record.document_id).first()
     if not doc:
-        return None, "INVALID"
+        return AccessVerificationResult(None, "INVALID")
 
     # Increment access counter
     token_record.access_count += 1
     db.commit()
 
-    return doc, None
+    return AccessVerificationResult(doc, None)
 
 def revoke_tokens_for_document(db: Session, document_id: str, reason: str = "Revoked by user") -> int:
     """Revokes all active access tokens for a specific document."""

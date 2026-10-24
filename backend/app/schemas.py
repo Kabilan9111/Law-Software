@@ -222,11 +222,34 @@ class RenderedPreviewItem(BaseModel):
     html_rendered_body: Optional[str] = None
     is_valid: bool
     skip_reason: Optional[str] = None
+    # Feature 1 Case Document Pre-flight Info
+    document_filename: Optional[str] = None
+    document_timestamp: Optional[datetime] = None
+    attachment_available: bool = False
+    link_available: bool = False
+    document_status_note: Optional[str] = None
 
 class PreviewResponse(BaseModel):
     channel: str
     total_previews: int
     previews: List[RenderedPreviewItem]
+
+# Pre-flight Document Verification Schemas
+class PreflightRecipientItem(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    salutation: Optional[str] = None
+    row_index: Optional[int] = None
+
+class PreflightDocumentsRequest(BaseModel):
+    channel: str = "email"
+    recipients: Optional[List[PreflightRecipientItem]] = None
+    file_id: Optional[str] = None
+    mapping: Optional[ColumnMapping] = None
+    selected_row_indices: Optional[List[int]] = None
+    fallback_salutation: Optional[str] = ""
+    fallback_name: Optional[str] = "Valued Client"
 
 # Job Schemas
 class MessagingJobCreateRequest(BaseModel):
@@ -241,6 +264,7 @@ class MessagingJobCreateRequest(BaseModel):
     fallback_name: Optional[str] = "Valued Client"
     selected_row_indices: Optional[List[int]] = None
     idempotency_key: Optional[str] = None
+    require_case_pdf: Optional[bool] = False
 
 class MessagingJobResponse(BaseModel):
     id: str
@@ -257,6 +281,7 @@ class MessagingJobResponse(BaseModel):
     template_subject: Optional[str] = None
     source_filename: Optional[str] = None
     error_message: Optional[str] = None
+    require_case_pdf: bool = False
     created_at: datetime
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
@@ -283,6 +308,14 @@ class MessagingRecipientResponse(BaseModel):
     error_message: Optional[str] = None
     provider_message_id: Optional[str] = None
     retry_count: int
+    document_id: Optional[str] = None
+    document_filename: Optional[str] = None
+    document_link: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+    accepted_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    bounced_at: Optional[datetime] = None
+    failed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -293,4 +326,72 @@ class PaginatedRecipientsResponse(BaseModel):
     page: int
     page_size: int
     recipients: List[MessagingRecipientResponse]
+
+
+# --- Feature 2: Email Tracking Schemas ---
+
+class EmailDeliveryEventResponse(BaseModel):
+    id: str
+    recipient_id: str
+    job_id: Optional[str] = None
+    event_type: str
+    event_timestamp: datetime
+    provider_message_id: Optional[str] = None
+    details: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ClientTrackingSummary(BaseModel):
+    client_email: str
+    client_name: str
+    total_emails_sent: int
+    latest_job_id: Optional[str] = None
+    latest_job_title: Optional[str] = None
+    latest_subject: Optional[str] = None
+    latest_status: str
+    latest_submitted_at: Optional[datetime] = None
+    latest_delivered_at: Optional[datetime] = None
+    latest_bounced_at: Optional[datetime] = None
+    latest_failed_at: Optional[datetime] = None
+    latest_updated_at: Optional[datetime] = None
+
+
+class ClientEmailRecord(BaseModel):
+    recipient_id: str
+    job_id: str
+    campaign_title: str
+    channel: str
+    personalized_subject: Optional[str] = None
+    status: str
+    created_at: datetime
+    submitted_at: Optional[datetime] = None
+    accepted_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    bounced_at: Optional[datetime] = None
+    failed_at: Optional[datetime] = None
+    provider_message_id: Optional[str] = None
+    error_message: Optional[str] = None
+    document_id: Optional[str] = None
+    document_filename: Optional[str] = None
+    document_link: Optional[str] = None
+    events: List[EmailDeliveryEventResponse] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ClientTrackingDetail(BaseModel):
+    client_email: str
+    client_name: str
+    total_emails: int
+    emails: List[ClientEmailRecord]
+
+
+class PaginatedClientsTrackingResponse(BaseModel):
+    total_clients: int
+    page: int
+    page_size: int
+    clients: List[ClientTrackingSummary]
+
 

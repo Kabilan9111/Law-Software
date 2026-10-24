@@ -8,12 +8,13 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Request, status
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, func, or_
 
 from backend.app.config import settings
 from backend.app.database import get_db
+from backend.app.storage import storage
 from backend.app.models import (
-    MessagingJob, MessagingRecipient, MessageTemplate, AuditLog, utc_now
+    MessagingJob, MessagingRecipient, MessageTemplate, AuditLog, EmailDeliveryEvent, Document, utc_now
 )
 from backend.app.schemas import (
     SpreadsheetUploadResponse, ColumnMapping, ValidationRequest,
@@ -21,7 +22,10 @@ from backend.app.schemas import (
     TemplateCreate, TemplateUpdate, TemplateResponse,
     PreviewRequest, PreviewResponse, RenderedPreviewItem,
     MessagingJobCreateRequest, MessagingJobResponse,
-    MessagingRecipientResponse, PaginatedRecipientsResponse
+    MessagingRecipientResponse, PaginatedRecipientsResponse,
+    EmailDeliveryEventResponse, ClientTrackingSummary,
+    ClientEmailRecord, ClientTrackingDetail, PaginatedClientsTrackingResponse,
+    PreflightDocumentsRequest, PreflightRecipientItem
 )
 from backend.app.messaging.spreadsheet import (
     read_spreadsheet_headers_and_sample,
@@ -33,6 +37,12 @@ from backend.app.messaging.personalization import (
     extract_salutation_and_clean_name,
     sanitize_header_injection
 )
+from backend.app.messaging.case_delivery import (
+    find_latest_case_document_for_client,
+    get_or_create_secure_document_link,
+    inject_case_document_link,
+    validate_and_prepare_case_attachment
+)
 from backend.app.messaging.worker import (
     spawn_messaging_worker,
     request_job_cancellation
@@ -42,6 +52,7 @@ from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
 
 logger = logging.getLogger("lexflow.routes.messaging")
 router = APIRouter(prefix="/api/messaging", tags=["Bulk Messaging"])
+
 
 
 def record_audit(
@@ -297,10 +308,14 @@ def delete_template(template_id: str, request: Request, db: Session = Depends(ge
 # --- 4. Personalization & Preview Engine ---
 
 @router.post("/preview", response_model=PreviewResponse)
-def preview_personalized_messages(payload: PreviewRequest):
+def preview_personalized_messages(
+    payload: PreviewRequest,
+    db: Session = Depends(get_db)
+):
     """
     Step 3 & 4: Personalizes messages for a list of sample recipients,
-    verifying salutation guard, whitespace cleanup, and HTML escaping.
+    verifying salutation guard, whitespace cleanup, HTML escaping,
+    and automatic case PDF document association.
     """
     rendered_items: List[RenderedPreviewItem] = []
     channel = payload.channel.lower()
@@ -324,6 +339,39 @@ def preview_personalized_messages(payload: PreviewRequest):
             is_html=(channel == "email")
         )
 
+        doc_fn = None
+        doc_ts = None
+        att_avail = False
+        link_avail = False
+        status_note = None
+
+        html_body = rendered["html_body"] if channel == "email" else None
+        plain_body = rendered["plain_body"]
+
+        if channel == "email":
+            client_id = rendered["name"] or raw_name
+            doc = find_latest_case_document_for_client(db, client_name=client_id)
+            if doc:
+                doc_fn = doc.filename
+                doc_ts = doc.created_at
+                att_avail = storage.file_exists(doc.storage_key)
+                link_avail = True
+                status_note = f"Verified: {doc.filename}"
+                try:
+                    tok_info = get_or_create_secure_document_link(db, doc)
+                    html_body, plain_body = inject_case_document_link(
+                        html_body=html_body or "",
+                        plain_body=plain_body,
+                        doc_filename=doc.filename,
+                        view_url=tok_info["view_url"]
+                    )
+                except Exception as ex:
+                    logger.warning(f"Preview link generation note: {ex}")
+            else:
+                att_avail = False
+                link_avail = False
+                status_note = "Missing: No associated case PDF in Document Vault"
+
         rendered_items.append(
             RenderedPreviewItem(
                 row_index=idx,
@@ -332,10 +380,15 @@ def preview_personalized_messages(payload: PreviewRequest):
                 name=rendered["name"],
                 destination=dest,
                 personalized_subject=rendered["personalized_subject"],
-                personalized_body=rendered["plain_body"],
-                html_rendered_body=rendered["html_body"] if channel == "email" else None,
+                personalized_body=plain_body,
+                html_rendered_body=html_body,
                 is_valid=is_valid,
-                skip_reason=skip_reason
+                skip_reason=skip_reason,
+                document_filename=doc_fn,
+                document_timestamp=doc_ts,
+                attachment_available=att_avail,
+                link_available=link_avail,
+                document_status_note=status_note
             )
         )
 
@@ -344,6 +397,138 @@ def preview_personalized_messages(payload: PreviewRequest):
         total_previews=len(rendered_items),
         previews=rendered_items
     )
+
+
+@router.post("/preflight-documents")
+def preflight_documents_check(
+    payload: PreflightDocumentsRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Step 6 Pre-flight Review: Checks document availability for all selected recipients.
+    Ensures that for email campaigns, each selected client has an associated case PDF in Document Vault.
+    Supports direct verification via `recipients` list or spreadsheet parsing via `file_id`.
+    """
+    channel = payload.channel.lower()
+    results = []
+    with_doc_count = 0
+    missing_doc_count = 0
+
+    if payload.recipients is not None:
+        for idx, r in enumerate(payload.recipients):
+            clean_sal, clean_name = extract_salutation_and_clean_name(
+                r.name or "", r.salutation or "",
+                payload.fallback_salutation or "",
+                payload.fallback_name or "Valued Client"
+            )
+
+            doc_fn = None
+            doc_ts = None
+            att_avail = False
+            link_avail = False
+            is_missing = False
+
+            if channel == "email":
+                doc = find_latest_case_document_for_client(db, client_name=clean_name or r.name or "")
+                if doc:
+                    doc_fn = doc.filename
+                    doc_ts = doc.created_at.isoformat() if doc.created_at else None
+                    att_avail = True
+                    link_avail = True
+                    with_doc_count += 1
+                else:
+                    is_missing = True
+                    missing_doc_count += 1
+            else:
+                with_doc_count += 1
+
+            results.append({
+                "row_index": r.row_index if r.row_index is not None else idx,
+                "name": clean_name or r.name or "Valued Client",
+                "destination": r.email if channel == "email" else r.phone,
+                "document_filename": doc_fn,
+                "document_timestamp": doc_ts,
+                "attachment_available": att_avail,
+                "link_available": link_avail,
+                "is_missing": is_missing,
+                "status_note": (f"Verified: {doc_fn}" if not is_missing else "Missing: No associated case PDF in vault") if channel == "email" else "N/A for WhatsApp"
+            })
+    elif payload.file_id:
+        matching_files = list(settings.MESSAGING_UPLOADS_DIR.glob(f"{payload.file_id}.*"))
+        if not matching_files:
+            raise HTTPException(status_code=404, detail="Spreadsheet file not found. Please upload again.")
+
+        file_path = matching_files[0]
+        records = extract_and_validate_all_rows(
+            file_path=file_path,
+            mapping=payload.mapping.model_dump() if payload.mapping else {},
+            default_country_code=settings.DEFAULT_COUNTRY_CODE
+        )
+
+        records_by_idx = {r["row_index"]: r for r in records}
+        target_records = []
+
+        if payload.selected_row_indices:
+            for idx in payload.selected_row_indices:
+                if idx in records_by_idx:
+                    target_records.append(records_by_idx[idx])
+        else:
+            target_records = [r for r in records if (r["is_valid_email"] if channel == "email" else r["is_valid_phone"])]
+
+        for r in target_records:
+            clean_sal, clean_name = extract_salutation_and_clean_name(
+                r["raw_name"], r["raw_salutation"],
+                payload.fallback_salutation or "",
+                payload.fallback_name or "Valued Client"
+            )
+
+            doc_fn = None
+            doc_ts = None
+            att_avail = False
+            link_avail = False
+            is_missing = False
+
+            if channel == "email":
+                doc = find_latest_case_document_for_client(db, client_name=clean_name or r["raw_name"])
+                if doc:
+                    doc_fn = doc.filename
+                    doc_ts = doc.created_at.isoformat() if doc.created_at else None
+                    att_avail = True
+                    link_avail = True
+                    with_doc_count += 1
+                else:
+                    is_missing = True
+                    missing_doc_count += 1
+            else:
+                # WhatsApp does not attach PDF
+                with_doc_count += 1
+
+            results.append({
+                "row_index": r["row_index"],
+                "name": clean_name,
+                "destination": r["normalized_email"] if channel == "email" else r["normalized_phone"],
+                "document_filename": doc_fn,
+                "document_timestamp": doc_ts,
+                "attachment_available": att_avail,
+                "link_available": link_avail,
+                "is_missing": is_missing,
+                "status_note": (f"Verified: {doc_fn}" if not is_missing else "Missing: No associated case PDF in vault") if channel == "email" else "N/A for WhatsApp"
+            })
+
+    return {
+        "channel": channel,
+        "total_recipients": len(results),
+        "total_selected": len(results),
+        "available_count": with_doc_count,
+        "with_document_count": with_doc_count,
+        "missing_count": missing_doc_count,
+        "missing_document_count": missing_doc_count,
+        "can_dispatch": True,
+        "items": results,
+        "recipients": results,
+        "results": results
+    }
+
 
 
 # --- 5. Bulk Messaging Jobs (Enqueue, Track, Cancel) ---
@@ -470,7 +655,8 @@ def create_messaging_job(
         fallback_name=payload.fallback_name or "Valued Client",
         idempotency_key=payload.idempotency_key,
         source_filename=file_path.name,
-        column_mapping_json=json.dumps(payload.mapping.model_dump())
+        column_mapping_json=json.dumps(payload.mapping.model_dump()),
+        require_case_pdf=bool(payload.require_case_pdf)
     )
     db.add(job)
     db.flush() # obtain job.id
@@ -491,6 +677,21 @@ def create_messaging_job(
             is_html=(channel == "email")
         )
 
+        doc_id = None
+        doc_fn = None
+        doc_link = None
+        if channel == "email":
+            client_id = personalized["name"] or r["raw_name"]
+            doc = find_latest_case_document_for_client(db, client_name=client_id)
+            if doc:
+                doc_id = doc.id
+                doc_fn = doc.filename
+                try:
+                    tok_info = get_or_create_secure_document_link(db, doc)
+                    doc_link = tok_info["view_url"]
+                except Exception:
+                    pass
+
         rec = MessagingRecipient(
             job_id=job.id,
             row_index=r["row_index"],
@@ -506,7 +707,10 @@ def create_messaging_job(
             personalized_body=personalized["plain_body"],
             status="pending" if is_valid else "skipped",
             is_valid_for_channel=is_valid,
-            skip_reason=skip_reason if not is_valid else None
+            skip_reason=skip_reason if not is_valid else None,
+            document_id=doc_id,
+            document_filename=doc_fn,
+            document_link=doc_link
         )
         recipients_to_insert.append(rec)
 
@@ -640,7 +844,355 @@ async def twilio_status_callback(request: Request, db: Session = Depends(get_db)
         return {"status": "error", "detail": str(ex)}
 
 
-# --- 7. Provider Readiness Status ---
+# --- 7. Brevo Delivery Webhook ---
+
+STATUS_PRIORITY = {
+    "pending": 1,
+    "queued": 1,
+    "sending": 2,
+    "accepted": 3,
+    "sent": 3,
+    "failed": 4,
+    "cancelled": 4,
+    "bounced": 5,
+    "delivered": 6
+}
+
+
+@router.post("/webhooks/brevo")
+async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)):
+    """
+    Step 5 / Feature 2: Receives Brevo transactional email delivery webhooks.
+    Validates webhook authenticity, maps delivery events (delivered, bounced, failed),
+    handles out-of-order events, and updates recipient status and delivery audit trail idempotently.
+    """
+    # 1. Webhook Authentication
+    if settings.BREVO_WEBHOOK_SECRET:
+        header_secret = request.headers.get("X-Webhook-Secret") or request.query_params.get("token")
+        if header_secret != settings.BREVO_WEBHOOK_SECRET:
+            logger.warning("Brevo webhook rejected: Invalid or missing webhook secret.")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook authentication token.")
+
+    # 2. Parse Incoming Payload
+    try:
+        raw_body = await request.body()
+        if not raw_body:
+            return {"status": "empty_payload"}
+        payload_data = json.loads(raw_body)
+    except Exception as ex:
+        logger.error(f"Failed to parse Brevo webhook JSON: {ex}")
+        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {str(ex)}")
+
+    events_list = payload_data if isinstance(payload_data, list) else [payload_data]
+    processed_count = 0
+
+    for item in events_list:
+        event_name = (item.get("event") or "").strip().lower()
+        msg_id_raw = item.get("message-id") or item.get("messageId") or item.get("msg_id") or ""
+        msg_id = msg_id_raw.strip("<>") if msg_id_raw else None
+        email = (item.get("email") or "").strip().lower()
+
+        # Parse Event Timestamp
+        event_ts = None
+        ts_val = item.get("ts") or item.get("date")
+        if isinstance(ts_val, (int, float)):
+            # Epoch timestamp
+            try:
+                event_ts = datetime.fromtimestamp(ts_val / (1000 if ts_val > 1e11 else 1), timezone.utc)
+            except Exception:
+                event_ts = utc_now()
+        elif isinstance(ts_val, str):
+            try:
+                # Try ISO format or common Brevo format "YYYY-MM-DD HH:MM:SS"
+                clean_ts = ts_val.replace(" ", "T")
+                event_ts = datetime.fromisoformat(clean_ts)
+                if event_ts.tzinfo is None:
+                    event_ts = event_ts.replace(tzinfo=timezone.utc)
+            except Exception:
+                event_ts = utc_now()
+        else:
+            event_ts = utc_now()
+
+        # Correlate with recipient
+        recipient = None
+        if msg_id:
+            recipient = db.query(MessagingRecipient).filter(
+                (MessagingRecipient.provider_message_id == msg_id) |
+                (MessagingRecipient.provider_message_id == f"<{msg_id}>")
+            ).first()
+
+        if not recipient and email:
+            recipient = (
+                db.query(MessagingRecipient)
+                .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+                .filter(MessagingJob.channel == "email")
+                .filter(MessagingRecipient.normalized_email == email)
+                .order_by(desc(MessagingRecipient.created_at))
+                .first()
+            )
+
+        if not recipient:
+            logger.info(f"Brevo webhook: No matching recipient found for message_id='{msg_id}', email='{email}'.")
+            continue
+
+        # Prevent Duplicate Event Processing (Idempotency)
+        existing_event = db.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == recipient.id,
+            EmailDeliveryEvent.event_type == event_name
+        ).first()
+
+        if existing_event:
+            logger.info(f"Brevo webhook: Duplicate event '{event_name}' for recipient {recipient.id} ignored.")
+            continue
+
+        # Map event to status and state transitions
+        reason = item.get("reason") or item.get("description") or None
+        mapped_status = recipient.status
+
+        if event_name in ("delivered", "accepted_by_server"):
+            mapped_status = "delivered"
+            recipient.delivered_at = event_ts
+            if recipient.status != "delivered":
+                job = db.query(MessagingJob).filter(MessagingJob.id == recipient.job_id).first()
+                if job:
+                    job.delivered_count = (job.delivered_count or 0) + 1
+
+        elif event_name in ("hard_bounce", "soft_bounce", "blocked", "spam"):
+            mapped_status = "bounced"
+            recipient.bounced_at = event_ts
+            recipient.error_message = reason or f"Email bounced: {event_name}"
+
+        elif event_name in ("error", "failed"):
+            mapped_status = "failed"
+            recipient.failed_at = event_ts
+            recipient.error_message = reason or "Brevo delivery failure"
+
+        elif event_name in ("sent", "request"):
+            mapped_status = "sent"
+            if not recipient.accepted_at:
+                recipient.accepted_at = event_ts
+
+        # Out-of-order handling: Never downgrade an authoritative state
+        curr_prio = STATUS_PRIORITY.get(recipient.status, 1)
+        new_prio = STATUS_PRIORITY.get(mapped_status, 1)
+        if new_prio >= curr_prio:
+            recipient.status = mapped_status
+
+        recipient.updated_at = utc_now()
+
+        # Persist EmailDeliveryEvent record
+        evt = EmailDeliveryEvent(
+            recipient_id=recipient.id,
+            job_id=recipient.job_id,
+            event_type=event_name,
+            event_timestamp=event_ts,
+            provider_message_id=msg_id or recipient.provider_message_id,
+            details=json.dumps({
+                "event": event_name,
+                "reason": reason,
+                "provider": "brevo"
+            })
+        )
+        db.add(evt)
+        processed_count += 1
+
+    db.commit()
+    logger.info(f"Brevo webhook processed {processed_count} events successfully.")
+    if not events_list or processed_count == 0:
+        return {"status": "ignored_duplicate", "processed_events": 0}
+    return {"status": "success", "processed_events": processed_count}
+
+
+# --- 8. Feature 2: Email Tracking API Endpoints ---
+
+@router.get("/tracking/clients", response_model=PaginatedClientsTrackingResponse)
+def list_email_tracking_clients(
+    search: Optional[str] = Query(None, description="Search by client name or email"),
+    status: Optional[str] = Query(None, description="Filter by email status"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    limit: Optional[int] = Query(None, ge=1, le=200, description="Alias for page_size"),
+    db: Session = Depends(get_db)
+):
+    actual_page_size = limit if limit is not None else page_size
+    """
+    Feature 2: Searchable, paginated list of clients with email-tracking records.
+    Efficient backend grouping handles 1,500+ clients with one row per identified client.
+    """
+    # Group by client email to find latest created_at and email counts
+    subq = (
+        db.query(
+            MessagingRecipient.normalized_email.label("c_email"),
+            func.max(MessagingRecipient.created_at).label("max_created_at"),
+            func.count(MessagingRecipient.id).label("total_emails_sent")
+        )
+        .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+        .filter(MessagingJob.channel == "email")
+        .filter(MessagingRecipient.normalized_email.isnot(None))
+        .filter(MessagingRecipient.normalized_email != "")
+    )
+
+    if search:
+        s_pat = f"%{search.strip().lower()}%"
+        subq = subq.filter(
+            or_(
+                func.lower(MessagingRecipient.normalized_name).ilike(s_pat),
+                func.lower(MessagingRecipient.normalized_email).ilike(s_pat),
+                func.lower(MessagingRecipient.raw_name).ilike(s_pat)
+            )
+        )
+
+    grouped = subq.group_by(MessagingRecipient.normalized_email).subquery()
+
+    # Join back to obtain latest email status, subject, and job title
+    main_query = (
+        db.query(
+            grouped.c.c_email,
+            grouped.c.total_emails_sent,
+            MessagingRecipient.normalized_name,
+            MessagingRecipient.raw_name,
+            MessagingRecipient.status,
+            MessagingRecipient.job_id,
+            MessagingRecipient.personalized_subject,
+            MessagingRecipient.submitted_at,
+            MessagingRecipient.accepted_at,
+            MessagingRecipient.delivered_at,
+            MessagingRecipient.bounced_at,
+            MessagingRecipient.failed_at,
+            MessagingRecipient.updated_at,
+            MessagingJob.title.label("job_title")
+        )
+        .join(
+            MessagingRecipient,
+            (MessagingRecipient.normalized_email == grouped.c.c_email) &
+            (MessagingRecipient.created_at == grouped.c.max_created_at)
+        )
+        .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+    )
+
+    if status:
+        main_query = main_query.filter(MessagingRecipient.status == status.lower())
+
+    total_clients = main_query.count()
+    rows = main_query.order_by(desc(grouped.c.max_created_at)).offset((page - 1) * actual_page_size).limit(actual_page_size).all()
+
+    items = []
+    for r in rows:
+        client_name = r.normalized_name or r.raw_name or r.c_email
+        items.append(
+            ClientTrackingSummary(
+                client_email=r.c_email,
+                client_name=client_name,
+                total_emails_sent=r.total_emails_sent,
+                latest_job_id=r.job_id,
+                latest_job_title=r.job_title,
+                latest_subject=r.personalized_subject,
+                latest_status=r.status,
+                latest_submitted_at=r.submitted_at or r.accepted_at,
+                latest_delivered_at=r.delivered_at,
+                latest_bounced_at=r.bounced_at,
+                latest_failed_at=r.failed_at,
+                latest_updated_at=r.updated_at
+            )
+        )
+
+    return PaginatedClientsTrackingResponse(
+        total_clients=total_clients,
+        page=page,
+        page_size=actual_page_size,
+        clients=items
+    )
+
+
+@router.get("/tracking/clients/{client_email:path}", response_model=ClientTrackingDetail)
+def get_client_tracking_detail(
+    client_email: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Feature 2: Complete historical email timeline and delivery events for a specific client.
+    """
+    clean_email = client_email.strip().lower()
+    recipients = (
+        db.query(MessagingRecipient)
+        .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+        .filter(MessagingJob.channel == "email")
+        .filter(MessagingRecipient.normalized_email == clean_email)
+        .order_by(desc(MessagingRecipient.created_at))
+        .all()
+    )
+
+    if not recipients:
+        raise HTTPException(status_code=404, detail=f"No email tracking records found for client '{clean_email}'.")
+
+    client_name = recipients[0].normalized_name or recipients[0].raw_name or clean_email
+
+    email_records = []
+    for r in recipients:
+        evts = db.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == r.id
+        ).order_by(EmailDeliveryEvent.event_timestamp.asc()).all()
+
+        if not evts:
+            evts_resp = [
+                EmailDeliveryEventResponse(
+                    id=f"init-{r.id}",
+                    recipient_id=r.id,
+                    job_id=r.job_id,
+                    event_type=r.status,
+                    event_timestamp=r.delivered_at or r.accepted_at or r.submitted_at or r.created_at,
+                    provider_message_id=r.provider_message_id,
+                    details=r.error_message or r.provider_response or "Initial record state",
+                    created_at=r.created_at
+                )
+            ]
+        else:
+            evts_resp = [
+                EmailDeliveryEventResponse(
+                    id=e.id,
+                    recipient_id=e.recipient_id,
+                    job_id=e.job_id,
+                    event_type=e.event_type,
+                    event_timestamp=e.event_timestamp,
+                    provider_message_id=e.provider_message_id,
+                    details=e.details,
+                    created_at=e.created_at
+                )
+                for e in evts
+            ]
+
+        email_records.append(
+            ClientEmailRecord(
+                recipient_id=r.id,
+                job_id=r.job_id,
+                campaign_title=r.job.title if r.job else "Direct Dispatch",
+                channel=r.job.channel if r.job else "email",
+                personalized_subject=r.personalized_subject,
+                status=r.status,
+                created_at=r.created_at,
+                submitted_at=r.submitted_at,
+                accepted_at=r.accepted_at,
+                delivered_at=r.delivered_at,
+                bounced_at=r.bounced_at,
+                failed_at=r.failed_at,
+                provider_message_id=r.provider_message_id,
+                error_message=r.error_message,
+                document_id=r.document_id,
+                document_filename=r.document_filename,
+                document_link=r.document_link,
+                events=evts_resp
+            )
+        )
+
+    return ClientTrackingDetail(
+        client_email=clean_email,
+        client_name=client_name,
+        total_emails=len(email_records),
+        emails=email_records
+    )
+
+
+# --- 9. Provider Readiness Status ---
 
 @router.get("/providers/status")
 def get_providers_status():
@@ -664,3 +1216,4 @@ def get_providers_status():
             "whatsapp_from": twilio.from_number if twilio.is_configured() else (settings.TWILIO_WHATSAPP_FROM or None),
         }
     }
+

@@ -52,6 +52,10 @@ class Settings:
         self.BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
         self.BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL", "notifications@lexflow.legal")
         self.BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
+        self.BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
+        self.EMAIL_MAX_ATTACHMENT_SIZE_MB = int(os.getenv("EMAIL_MAX_ATTACHMENT_SIZE_MB", "10"))
+        self.REQUIRE_CASE_PDF_DELIVERY = os.getenv("REQUIRE_CASE_PDF_DELIVERY", "false").lower() in ("true", "1", "yes")
+        self.DISPLAY_TIMEZONE = os.getenv("DISPLAY_TIMEZONE", "Asia/Kolkata")
 
         # Messaging Providers: Twilio (WhatsApp)
         self.TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")

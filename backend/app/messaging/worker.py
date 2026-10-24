@@ -1,3 +1,4 @@
+import json
 import time
 import logging
 import threading
@@ -5,10 +6,16 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from backend.app.database import SessionLocal
-from backend.app.models import MessagingJob, MessagingRecipient, utc_now
+from backend.app.models import MessagingJob, MessagingRecipient, EmailDeliveryEvent, utc_now
 from backend.app.config import settings
 from backend.app.messaging.brevo_provider import BrevoEmailProvider
 from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
+from backend.app.messaging.case_delivery import (
+    find_latest_case_document_for_client,
+    validate_and_prepare_case_attachment,
+    get_or_create_secure_document_link,
+    inject_case_document_link
+)
 
 logger = logging.getLogger("lexflow.messaging.worker")
 
@@ -84,9 +91,19 @@ def execute_messaging_job_sync(job_id: str):
                 job.completed_at = utc_now()
                 # Mark remaining pending recipients as skipped/cancelled
                 for remaining in recipients[i:]:
-                    if remaining.status == "pending":
-                        remaining.status = "skipped"
+                    if remaining.status in ("pending", "queued"):
+                        remaining.status = "cancelled"
                         remaining.skip_reason = "Job cancelled by user"
+                        remaining.failed_at = utc_now()
+                        if channel == "email":
+                            evt = EmailDeliveryEvent(
+                                recipient_id=remaining.id,
+                                job_id=job.id,
+                                event_type="cancelled",
+                                event_timestamp=utc_now(),
+                                details=json.dumps({"reason": "Job cancelled by user"})
+                            )
+                            db.add(evt)
                 db.commit()
                 clear_cancellation_flag(job_id)
                 return
@@ -113,6 +130,72 @@ def execute_messaging_job_sync(job_id: str):
                         + "</div>"
                     )
 
+                    # Check if Case PDF delivery is required for this campaign/job
+                    is_pdf_required = getattr(job, "require_case_pdf", False) or settings.REQUIRE_CASE_PDF_DELIVERY
+
+                    # Feature 1: Find client's latest associated case PDF in Document Vault
+                    client_identifier = recipient.normalized_name or recipient.raw_name
+                    doc = find_latest_case_document_for_client(db, client_name=client_identifier)
+                    
+                    if not doc and is_pdf_required:
+                        recipient.status = "failed"
+                        recipient.failed_at = utc_now()
+                        recipient.error_message = (
+                            f"Missing Case PDF: No reliably associated case document found in Document Vault for client '{client_identifier}'."
+                        )
+                        failed_count += 1
+                        processed_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="failed",
+                            event_timestamp=utc_now(),
+                            details=json.dumps({"error": recipient.error_message, "client": client_identifier})
+                        )
+                        db.add(evt)
+                        continue
+
+                    attachments_to_send = None
+                    html_with_link = html_content
+                    plain_with_link = body
+
+                    if doc:
+                        # Validate attachment and generate authorized secure link
+                        try:
+                            link_info = get_or_create_secure_document_link(db, doc)
+                            att_info = validate_and_prepare_case_attachment(doc, max_size_mb=settings.EMAIL_MAX_ATTACHMENT_SIZE_MB)
+
+                            recipient.document_id = doc.id
+                            recipient.document_filename = doc.filename
+                            recipient.document_link = link_info["view_url"]
+                            attachments_to_send = [{"name": att_info["name"], "content": att_info["content"]}]
+
+                            # Inject secure link into email bodies
+                            html_with_link, plain_with_link = inject_case_document_link(
+                                html_body=html_content,
+                                plain_body=body,
+                                doc_filename=doc.filename,
+                                view_url=link_info["view_url"]
+                            )
+                        except Exception as doc_err:
+                            recipient.status = "failed"
+                            recipient.failed_at = utc_now()
+                            recipient.error_message = f"Case document attachment error: {str(doc_err)}"
+                            failed_count += 1
+                            processed_count += 1
+                            evt = EmailDeliveryEvent(
+                                recipient_id=recipient.id,
+                                job_id=job.id,
+                                event_type="failed",
+                                event_timestamp=utc_now(),
+                                details=json.dumps({"error": str(doc_err), "filename": getattr(doc, 'filename', '')})
+                            )
+                            db.add(evt)
+                            continue
+
+                    # Record submission timestamp
+                    recipient.submitted_at = utc_now()
+
                     # Bounded retry logic for temporary rate limits or network glitches
                     max_retries = 2
                     res = None
@@ -121,21 +204,46 @@ def execute_messaging_job_sync(job_id: str):
                             to_email=to_email,
                             to_name=to_name,
                             subject=subject,
-                            html_content=html_content,
-                            text_content=body
+                            html_content=html_with_link,
+                            text_content=plain_with_link,
+                            attachments=attachments_to_send
                         )
                         if res["success"] or not res.get("retryable", False) or attempt == max_retries:
                             break
                         time.sleep(0.5 * (attempt + 1)) # Bounded backoff
 
                     if res and res["success"]:
-                        recipient.status = res["status"] # 'accepted'
+                        recipient.status = res.get("status") or "accepted" # 'accepted' / 'sent'
+                        recipient.accepted_at = utc_now()
                         recipient.provider_message_id = res.get("message_id")
                         accepted_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="sent",
+                            event_timestamp=utc_now(),
+                            provider_message_id=res.get("message_id"),
+                            details=json.dumps({
+                                "provider": "brevo",
+                                "message_id": res.get("message_id"),
+                                "document_filename": doc.filename if doc else None,
+                                "document_link": link_info["view_url"] if doc else None
+                            })
+                        )
+                        db.add(evt)
                     else:
                         recipient.status = "failed"
+                        recipient.failed_at = utc_now()
                         recipient.error_message = res.get("error_message") if res else "Unknown dispatch error"
                         failed_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="failed",
+                            event_timestamp=utc_now(),
+                            details=json.dumps({"error": recipient.error_message})
+                        )
+                        db.add(evt)
 
                 elif channel == "whatsapp":
                     # Twilio WhatsApp

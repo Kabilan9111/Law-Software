@@ -93,6 +93,10 @@ function switchTab(tab) {
     messaging: {
       title: 'Bulk Personalized Legal Messaging',
       subtitle: 'Upload client spreadsheets, configure salutation protection, and dispatch via Brevo Email and Twilio WhatsApp.'
+    },
+    tracking: {
+      title: 'Email Tracking & Client Delivery Ledger',
+      subtitle: 'Real-time client delivery status, submission timestamps, and provider event timelines.'
     }
   };
 
@@ -110,6 +114,8 @@ function switchTab(tab) {
     loadAuditTrail();
   } else if (tab === 'messaging') {
     loadMessagingData();
+  } else if (tab === 'tracking') {
+    loadEmailTrackingClients(1);
   }
 }
 
@@ -1482,6 +1488,13 @@ function updatePreflightSummary() {
       isBodyValid
     );
   }
+
+  if (channel === 'email' && selectedCount > 0) {
+    runPreflightDocumentCheck();
+  } else {
+    const box = document.getElementById('preflightDocStatusBox');
+    if (box) box.style.display = 'none';
+  }
 }
 
 
@@ -1636,6 +1649,22 @@ async function executePreviewCall() {
       document.getElementById('previewDestTag').textContent = `to: ${p.destination || 'no-email@detected'}`;
       document.getElementById('previewSubjectLine').textContent = `Subject: ${p.personalized_subject || 'Update Regarding Your Matter'}`;
       document.getElementById('previewBodyText').textContent = p.personalized_body;
+
+      const docNotice = document.getElementById('previewDocAttachmentNotice');
+      if (docNotice) {
+        if (p.document_filename) {
+          docNotice.style.display = 'block';
+          const fnEl = document.getElementById('previewDocFilename');
+          const dtEl = document.getElementById('previewDocDetails');
+          if (fnEl) fnEl.textContent = `Case PDF Attached: ${p.document_filename}`;
+          if (dtEl) {
+            const tsStr = p.document_timestamp ? formatISTDateTime(p.document_timestamp) : 'Recent';
+            dtEl.textContent = `Separated / Uploaded: ${tsStr} • Secure expiring download link included in email`;
+          }
+        } else {
+          docNotice.style.display = 'none';
+        }
+      }
     } else {
       document.getElementById('previewWhatsAppDest').textContent = `TO: ${p.destination || 'no-phone@detected'}`;
       document.getElementById('previewWhatsAppBody').textContent = p.personalized_body;
@@ -1721,7 +1750,8 @@ async function dispatchBulkCampaign() {
         fallback_salutation: fallbackSal,
         fallback_name: fallbackName,
         selected_row_indices: selectedIndices,
-        idempotency_key: idempotencyKey
+        idempotency_key: idempotencyKey,
+        require_case_pdf: msgState.selectedChannel === 'email'
       })
     });
 
@@ -1971,4 +2001,360 @@ function refreshMessagingData() {
   loadSavedTemplates();
   loadMessagingJobsHistory();
   showToast('Messaging history refreshed.', 'info');
+}
+
+// ============================================================================
+// FEATURE 1 & 2: IST Date Formatter, Document Preflight & Email Tracking
+// ============================================================================
+
+/**
+ * Format UTC ISO datetime string into Asia/Kolkata (IST) display timezone.
+ * Example format: "24 Oct 2026, 10:42:18 AM IST"
+ */
+function formatISTDateTime(isoString) {
+  if (!isoString) return '—';
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return isoString;
+    const formatter = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true
+    });
+    return `${formatter.format(d)} IST`;
+  } catch (e) {
+    return isoString;
+  }
+}
+
+/**
+ * Pre-flight document verification against Document Vault for selected recipients.
+ */
+async function runPreflightDocumentCheck() {
+  const channel = msgState.selectedChannel;
+  const box = document.getElementById('preflightDocStatusBox');
+  const badge = document.getElementById('preflightDocSummaryBadge');
+  const warningText = document.getElementById('preflightDocWarningText');
+  if (!box || !badge) return;
+
+  if (channel !== 'email') {
+    box.style.display = 'none';
+    return;
+  }
+
+  box.style.display = 'block';
+  const selectedList = getSelectedRecipientsList();
+  if (!selectedList.length) {
+    badge.className = 'badge badge-secondary';
+    badge.textContent = 'No recipients selected';
+    if (warningText) warningText.textContent = 'Select eligible recipients in Section 3 to verify their associated case PDFs in Document Vault.';
+    return;
+  }
+
+  badge.className = 'badge badge-info';
+  badge.textContent = 'Scanning Vault...';
+
+  try {
+    const res = await fetch('/api/messaging/preflight-documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'email',
+        recipients: selectedList.map(r => ({
+          name: r.name,
+          email: r.email,
+          salutation: r.salutation
+        }))
+      })
+    });
+
+    if (!res.ok) throw new Error('Failed to verify documents');
+    const data = await res.json();
+
+    const readyCount = (data.available_count !== undefined) ? data.available_count : (data.with_document_count || 0);
+    const missingCount = (data.missing_count !== undefined) ? data.missing_count : (data.missing_document_count || 0);
+    const totalCount = data.total_recipients || data.total_selected || selectedList.length;
+
+    if (missingCount === 0) {
+      badge.className = 'badge badge-delivered';
+      badge.textContent = `All ${readyCount} Case PDFs Available`;
+      if (warningText) {
+        warningText.innerHTML = `<span style="color:#047857; font-weight:600;">✓ All ${readyCount} selected recipients have a verified case PDF in Document Vault. Each will receive their newest document as a secure expiring link and email attachment.</span>`;
+      }
+    } else {
+      badge.className = 'badge badge-warning';
+      badge.textContent = `${readyCount}/${totalCount} Case PDFs Found (${missingCount} Missing)`;
+      if (warningText) {
+        warningText.innerHTML = `<span style="color:#B45309; font-weight:600;">⚠ ${missingCount} recipient(s) currently do not have a matching case document in Document Vault. If Case PDF delivery is required, dispatch for recipients without documents will be safely prevented.</span>`;
+      }
+    }
+  } catch (err) {
+    badge.className = 'badge badge-danger';
+    badge.textContent = 'Verification Error';
+    if (warningText) warningText.textContent = `Could not verify Document Vault: ${err.message}`;
+  }
+}
+
+/**
+ * FEATURE 2: Email Tracking & Delivery Ledger
+ */
+const trackingState = {
+  page: 1,
+  limit: 25,
+  total: 0,
+  search: '',
+  status: '',
+  selectedClientEmail: null
+};
+
+async function loadEmailTrackingClients(page = 1) {
+  trackingState.page = Math.max(1, page);
+  const searchInput = document.getElementById('trackingSearchInput');
+  const statusFilter = document.getElementById('trackingStatusFilter');
+  if (searchInput) trackingState.search = searchInput.value.trim();
+  if (statusFilter) trackingState.status = statusFilter.value;
+
+  const tbody = document.getElementById('trackingTableBody');
+  if (!tbody) return;
+
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 28px; color: var(--text-secondary);">Loading email delivery records...</td></tr>';
+
+  try {
+    const params = new URLSearchParams({
+      page: String(trackingState.page),
+      limit: String(trackingState.limit)
+    });
+    if (trackingState.search) params.append('search', trackingState.search);
+    if (trackingState.status) params.append('status', trackingState.status);
+
+    const res = await fetch(`/api/messaging/tracking/clients?${params.toString()}`);
+    if (!res.ok) throw new Error('Failed to load tracking data');
+    const data = await res.json();
+
+    trackingState.total = data.total_clients || 0;
+    const clients = data.clients || [];
+
+    // Update pagination info
+    const infoEl = document.getElementById('trackingPaginationInfo');
+    const totalPages = Math.max(1, Math.ceil(trackingState.total / trackingState.limit));
+    if (infoEl) {
+      infoEl.textContent = `Showing page ${trackingState.page} of ${totalPages} (${trackingState.total.toLocaleString()} total clients)`;
+    }
+    const prevBtn = document.getElementById('btnPrevTrackingPage');
+    const nextBtn = document.getElementById('btnNextTrackingPage');
+    if (prevBtn) prevBtn.disabled = trackingState.page <= 1;
+    if (nextBtn) nextBtn.disabled = trackingState.page >= totalPages;
+
+    if (!clients.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding: 32px; color: var(--text-muted);">No email tracking records found matching current criteria.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    clients.forEach(c => {
+      const tr = document.createElement('tr');
+
+      // Status Badge
+      let badgeClass = 'badge-pending';
+      let st = (c.latest_status || 'pending').toLowerCase();
+      if (st === 'delivered') badgeClass = 'badge-delivered';
+      else if (st === 'sent' || st === 'accepted') badgeClass = 'badge-sent';
+      else if (st === 'bounced') badgeClass = 'badge-bounced';
+      else if (st === 'failed') badgeClass = 'badge-danger';
+      else if (st === 'sending') badgeClass = 'badge-sending';
+      else if (st === 'cancelled') badgeClass = 'badge-secondary';
+
+      const statusBadge = `<span class="badge ${badgeClass}">${escapeHtml(st.toUpperCase())}</span>`;
+
+      tr.innerHTML = `
+        <td>
+          <a href="#" style="font-weight:700; color:var(--primary-burgundy); text-decoration:none;" onclick="openClientTrackingModal('${escapeHtml(c.client_email)}'); return false;">
+            ${escapeHtml(c.client_name || 'Client')}
+          </a>
+        </td>
+        <td><code>${escapeHtml(c.client_email)}</code></td>
+        <td>
+          <div style="font-weight:600; color:var(--navy-darkest);">${escapeHtml(c.latest_campaign_title || 'Legal Notification')}</div>
+          <small style="color:var(--text-secondary);">${c.total_emails_sent || 1} total email(s) dispatched</small>
+        </td>
+        <td>${statusBadge}</td>
+        <td><small>${formatISTDateTime(c.latest_submitted_at)}</small></td>
+        <td><small style="color:${c.latest_delivered_at ? '#047857' : 'inherit'}; font-weight:${c.latest_delivered_at ? '700' : 'normal'};">${formatISTDateTime(c.latest_delivered_at)}</small></td>
+        <td>
+          <button class="btn btn-secondary btn-sm" onclick="openClientTrackingModal('${escapeHtml(c.client_email)}')">
+            Inspect History
+          </button>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (err) {
+    console.error('Tracking query error', err);
+    tbody.innerHTML = `<tr><td colspan="7" style="color:red; text-align:center; padding:20px;">Error loading tracking: ${err.message}</td></tr>`;
+  }
+}
+
+function changeTrackingPage(direction) {
+  loadEmailTrackingClients(trackingState.page + direction);
+}
+
+function resetTrackingFilters() {
+  const searchInput = document.getElementById('trackingSearchInput');
+  const statusFilter = document.getElementById('trackingStatusFilter');
+  if (searchInput) searchInput.value = '';
+  if (statusFilter) statusFilter.value = '';
+  loadEmailTrackingClients(1);
+}
+
+async function openClientTrackingModal(clientEmail) {
+  trackingState.selectedClientEmail = clientEmail;
+  const modal = document.getElementById('clientTrackingModal');
+  const nameEl = document.getElementById('trackingModalClientName');
+  const emailEl = document.getElementById('trackingModalClientEmail');
+  const countEl = document.getElementById('trackingModalEmailCount');
+  const listEl = document.getElementById('trackingModalEmailsList');
+
+  if (!modal) return;
+  modal.classList.add('open');
+  modal.classList.add('active');
+
+  if (nameEl) nameEl.textContent = 'Loading client records...';
+  if (emailEl) emailEl.textContent = clientEmail;
+  if (countEl) countEl.textContent = '...';
+  if (listEl) listEl.innerHTML = '<div style="text-align:center; padding:30px; color:var(--text-secondary);">Fetching historical email attempts and delivery event log...</div>';
+
+  try {
+    const res = await fetch(`/api/messaging/tracking/clients/${encodeURIComponent(clientEmail)}`);
+    if (!res.ok) throw new Error('Client history not found');
+    const data = await res.json();
+
+    if (nameEl) nameEl.textContent = data.client_name || 'Client Email Record';
+    if (emailEl) emailEl.textContent = data.client_email;
+    if (countEl) countEl.textContent = `${data.total_emails || 0} Emails Recorded`;
+
+    if (!data.emails || !data.emails.length) {
+      listEl.innerHTML = '<div style="text-align:center; padding:24px; color:var(--text-muted);">No email history recorded for this client.</div>';
+      return;
+    }
+
+    listEl.innerHTML = '';
+    data.emails.forEach(em => {
+      const card = document.createElement('div');
+      card.className = 'tracking-card';
+
+      let badgeClass = 'badge-pending';
+      const st = (em.status || 'pending').toLowerCase();
+      if (st === 'delivered') badgeClass = 'badge-delivered';
+      else if (st === 'sent' || st === 'accepted') badgeClass = 'badge-sent';
+      else if (st === 'bounced') badgeClass = 'badge-bounced';
+      else if (st === 'failed') badgeClass = 'badge-danger';
+      else if (st === 'sending') badgeClass = 'badge-sending';
+      else if (st === 'cancelled') badgeClass = 'badge-secondary';
+
+      // Case PDF info section
+      let caseDocHtml = '';
+      if (em.document_filename) {
+        const linkHtml = em.document_link 
+          ? `<a href="${escapeHtml(em.document_link)}" target="_blank" rel="noopener" style="color:var(--primary-burgundy); font-weight:600; text-decoration:underline;">Secure Client Download Link</a>`
+          : '<span style="color:var(--text-secondary);">Link generated during dispatch</span>';
+
+        caseDocHtml = `
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:4px; padding:10px 14px; margin: 12px 0; font-size:12.5px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <span style="font-weight:700; color:var(--navy-darkest); display:flex; align-items:center; gap:6px;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                Delivered Case PDF: <code>${escapeHtml(em.document_filename)}</code>
+              </span>
+              <span>${linkHtml}</span>
+            </div>
+            <div style="font-size:11px; color:#64748B; margin-top:4px;">
+              Delivered as both a MIME attachment and verified token-scoped download link.
+            </div>
+          </div>
+        `;
+      }
+
+      // Event Timeline
+      let timelineItemsHtml = '';
+      if (em.events && em.events.length) {
+        em.events.forEach(ev => {
+          const evType = (ev.event_type || 'event').toLowerCase();
+          timelineItemsHtml += `
+            <div class="tracking-timeline-item">
+              <div class="tracking-timeline-dot ${escapeHtml(evType)}"></div>
+              <div style="font-size:12px; font-weight:700; color:var(--navy-darkest);">
+                ${escapeHtml(ev.event_type.toUpperCase())}
+                <span style="font-weight:normal; color:var(--text-secondary); margin-left:8px;">${formatISTDateTime(ev.event_timestamp)}</span>
+              </div>
+              ${ev.details ? `<div style="font-size:11.5px; color:#475569; margin-top:2px;">${escapeHtml(ev.details)}</div>` : ''}
+              ${ev.provider_message_id ? `<div style="font-size:10.5px; font-family:var(--font-mono); color:#94A3B8; margin-top:1px;">Provider ID: ${escapeHtml(ev.provider_message_id)}</div>` : ''}
+            </div>
+          `;
+        });
+      } else {
+        timelineItemsHtml = '<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">No provider webhook events received yet.</div>';
+      }
+
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:8px;">
+          <div>
+            <div style="font-size:14px; font-weight:700; color:var(--navy-darkest);">
+              ${escapeHtml(em.subject || 'Legal Notification')}
+            </div>
+            <div style="font-size:12px; color:var(--text-secondary); margin-top:2px;">
+              Campaign: <strong>${escapeHtml(em.campaign_title || 'Bulk Campaign')}</strong>
+              &bull; Channel: Brevo Transactional Email
+            </div>
+          </div>
+          <span class="badge ${badgeClass}">${escapeHtml(st.toUpperCase())}</span>
+        </div>
+
+        ${caseDocHtml}
+
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px; margin-top:10px; padding:10px; background:var(--bg-subtle); border-radius:4px; font-size:11.5px;">
+          <div>
+            <span style="color:var(--text-secondary); font-weight:600;">LexFlow Queued:</span><br>
+            <strong>${formatISTDateTime(em.created_at)}</strong>
+          </div>
+          <div>
+            <span style="color:var(--text-secondary); font-weight:600;">Worker Submission:</span><br>
+            <strong>${formatISTDateTime(em.submitted_at)}</strong>
+          </div>
+          <div>
+            <span style="color:var(--text-secondary); font-weight:600;">Provider Acceptance:</span><br>
+            <strong>${formatISTDateTime(em.accepted_at)}</strong>
+          </div>
+          <div>
+            <span style="color:var(--text-secondary); font-weight:600;">Mail Server Delivery:</span><br>
+            <strong style="color:${em.delivered_at ? '#047857' : 'inherit'};">${formatISTDateTime(em.delivered_at)}</strong>
+          </div>
+        </div>
+
+        ${em.error_message ? `<div style="margin-top:10px; padding:8px 12px; background:#FEF2F2; border:1px solid #FECACA; border-radius:4px; font-size:12px; color:#B91C1C;"><strong>Delivery Error / Failure:</strong> ${escapeHtml(em.error_message)}</div>` : ''}
+
+        <div style="margin-top:14px;">
+          <div style="font-size:12px; font-weight:700; color:var(--navy-darkest); margin-bottom:6px;">Event Timeline (IST)</div>
+          <div class="tracking-timeline">
+            ${timelineItemsHtml}
+          </div>
+        </div>
+      `;
+      listEl.appendChild(card);
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div style="color:red; padding:16px;">Error loading client details: ${err.message}</div>`;
+  }
+}
+
+function closeClientTrackingModal() {
+  const modal = document.getElementById('clientTrackingModal');
+  if (modal) {
+    modal.classList.remove('open');
+    modal.classList.remove('active');
+  }
 }

@@ -65,9 +65,9 @@ class Document(Base):
     case_id = Column(String(36), nullable=True, index=True)
     case_reference = Column(String(255), nullable=False)
     sequence_number = Column(Integer, nullable=False)
-    start_page = Column(Integer, nullable=False)
-    end_page = Column(Integer, nullable=False)
-    page_count = Column(Integer, nullable=False)
+    start_page = Column(Integer, nullable=False, default=1)
+    end_page = Column(Integer, nullable=False, default=1)
+    page_count = Column(Integer, nullable=False, default=1)
     filename = Column(String(255), nullable=False)
     storage_key = Column(String(500), nullable=False) # relative path inside storage/split_cases
     file_size = Column(Integer, default=0)
@@ -149,6 +149,7 @@ class MessagingJob(Base):
     source_filename = Column(String(255), nullable=True)
     column_mapping_json = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
+    require_case_pdf = Column(Boolean, default=False)
     
     created_at = Column(DateTime, default=utc_now)
     started_at = Column(DateTime, nullable=True)
@@ -187,8 +188,39 @@ class MessagingRecipient(Base):
     provider_response = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0)
     
+    # Feature 1: Associated Case PDF Document Information
+    document_id = Column(String(36), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
+    document_filename = Column(String(255), nullable=True)
+    document_link = Column(String(500), nullable=True)
+
+    # Feature 2: Distinct Tracking Timestamps (UTC in database)
+    submitted_at = Column(DateTime, nullable=True)
+    accepted_at = Column(DateTime, nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+    bounced_at = Column(DateTime, nullable=True)
+    failed_at = Column(DateTime, nullable=True)
+
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     job = relationship("MessagingJob", back_populates="recipients")
+    document = relationship("Document")
+    events = relationship("EmailDeliveryEvent", back_populates="recipient", cascade="all, delete-orphan", order_by="EmailDeliveryEvent.event_timestamp.asc()")
+
+
+class EmailDeliveryEvent(Base):
+    __tablename__ = "email_delivery_events"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    recipient_id = Column(String(36), ForeignKey("messaging_recipients.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id = Column(String(36), ForeignKey("messaging_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    event_type = Column(String(50), nullable=False, index=True) 
+    # queued, sending, accepted, sent, delivered, soft_bounce, hard_bounce, bounced, failed, cancelled
+    event_timestamp = Column(DateTime, nullable=False, default=utc_now, index=True)
+    provider_message_id = Column(String(255), nullable=True, index=True)
+    details = Column(Text, nullable=True) # Safe JSON payload / reason
+    created_at = Column(DateTime, default=utc_now)
+
+    recipient = relationship("MessagingRecipient", back_populates="events")
+
 
