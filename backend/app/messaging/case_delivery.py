@@ -422,7 +422,7 @@ def validate_and_prepare_case_attachment(
     # 3. Check file size against provider limit
     if file_size > max_bytes:
         raise ValueError(
-            f"Case PDF '{doc.filename}' ({file_size / (1024*1024):.2f} MB) exceeds maximum allowed attachment limit of {max_mb} MB."
+            f"Case PDF '{doc.filename}' ({file_size / (1024*1024):.2f} MB) exceeds maximum allowed attachment limit (exceeds email provider limit of {max_mb} MB)."
         )
 
     # 4. Validate PDF header magic bytes

@@ -90,10 +90,31 @@ class DocumentResponse(BaseModel):
     end_page: int
     page_count: int
     filename: str
+    original_document_name: Optional[str] = None
+    document_type: Optional[str] = "split"
     file_size: int
     sha256_hash: Optional[str] = None
     created_at: datetime
     active_token: Optional[AccessTokenResponse] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+class OriginalDocumentResponse(BaseModel):
+    id: str
+    job_id: str
+    filename: str
+    file_type: str = "PDF"
+    file_size: int = 0
+    total_pages: int = 0
+    case_reference: str = "—"
+    case_references: List[str] = []
+    cases_count: int = 0
+    splits_count: int = 0
+    status: str = "uploaded"
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+    view_url: str
+    download_url: str
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -72,6 +72,7 @@ class Document(Base):
     storage_key = Column(String(500), nullable=False) # relative path inside storage/split_cases
     file_size = Column(Integer, default=0)
     sha256_hash = Column(String(64), nullable=True)
+    document_type = Column(String(50), default="split", index=True) # 'original' or 'split'
     created_at = Column(DateTime, default=utc_now)
 
     job = relationship("PDFJob", back_populates="documents")

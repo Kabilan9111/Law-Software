@@ -57,7 +57,8 @@ def verify_access_token(db: Session, token_str: str) -> AccessVerificationResult
     Supports both 2-tuple unpacking: `doc, err = verify_access_token(...)`
     and direct document attribute access: `verified_doc.id`.
     """
-    token_record = db.query(AccessToken).filter(AccessToken.token == token_str).first()
+    clean_token = token_str.split("?")[0].strip() if token_str else ""
+    token_record = db.query(AccessToken).filter(AccessToken.token == clean_token).first()
     if not token_record:
         return AccessVerificationResult(None, "INVALID")
 

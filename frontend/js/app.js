@@ -14,7 +14,11 @@ const state = {
   pollingTimer: null,
   vaultSearch: '',
   allDocuments: [],
-  systemHealth: null
+  systemHealth: null,
+  vaultSubtab: 'original',
+  vaultOriginalDocs: [],
+  vaultSplitDocs: [],
+  collapsedGroups: { original: {}, split: {} }
 };
 
 // --- DOM Ready Initialization ---
@@ -673,63 +677,686 @@ async function revokeDocLink(docId) {
 }
 
 // ==========================================================================
-// Document Vault Tab
+// Document Vault: Reorganized Two-Section Architecture
+// Section 1: Original Documents (Uploaded PDF Bundles)
+// Section 2: Splitted Documents (Verified Case Split PDFs)
 // ==========================================================================
 
-async function loadVaultDocuments() {
-  const container = document.getElementById('vaultTableBody');
-  if (!container) return;
-  container.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px;">Loading documents...</td></tr>';
+/**
+ * Parses timestamps consistently and formats into local date, exact local time, and sort keys.
+ */
+function formatLocalDateTime(dateInput) {
+  if (!dateInput) {
+    return {
+      dateStr: '—',
+      timeStr: '—',
+      fullStr: '—',
+      dateLong: 'Unknown Date',
+      dateKey: '0000-00-00',
+      timestamp: 0
+    };
+  }
 
-  try {
-    const searchVal = document.getElementById('vaultSearchInput')?.value?.trim() || '';
-    const url = searchVal ? `/api/documents?search=${encodeURIComponent(searchVal)}` : '/api/documents';
-    const res = await fetch(url);
-    const docs = await res.json();
-    state.allDocuments = docs;
-
-    if (!docs.length) {
-      container.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:#94A3B8;">No split documents found. Split a PDF batch to populate vault.</td></tr>';
-      return;
+  let s = dateInput;
+  if (typeof s === 'string') {
+    // If string has no timezone offset, append Z so Date treats it as UTC
+    if (!s.endsWith('Z') && !s.includes('+') && !s.match(/T.*-\d{2}:\d{2}$/)) {
+      s = s.replace(' ', 'T') + 'Z';
     }
+  }
 
-    container.innerHTML = '';
-    docs.forEach(d => {
-      const tok = d.active_token;
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><span class="ref-code">${escapeHtml(d.case_reference)}</span></td>
-        <td><strong>${d.sequence_number}</strong></td>
-        <td>Pages ${d.start_page}–${d.end_page} (${d.page_count} pp.)</td>
-        <td>${formatBytes(d.file_size)}</td>
-        <td>
-          ${tok && tok.is_active 
-            ? '<span class="badge badge-confident">Active Token</span>' 
-            : '<span class="badge badge-danger">Revoked / Expired</span>'}
-        </td>
-        <td>
-          <div style="display:flex; gap:6px;">
-            ${tok && tok.is_active ? `
-              <a href="${tok.view_url}" target="_blank" class="btn btn-primary btn-sm">Open</a>
-              <button class="btn btn-secondary btn-sm" onclick="copyLink('${tok.view_url}')">Copy</button>
-              <button class="btn btn-outline-burgundy btn-sm" onclick="revokeDocLink('${d.id}')">Revoke</button>
-            ` : `<button class="btn btn-secondary btn-sm" onclick="recreateToken('${d.id}')">Re-issue Link</button>`}
-          </div>
-        </td>
-      `;
-      container.appendChild(tr);
-    });
-  } catch (e) {
-    container.innerHTML = `<tr><td colspan="6" style="color:red; text-align:center;">Failed to load vault: ${e.message}</td></tr>`;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) {
+    return {
+      dateStr: String(dateInput),
+      timeStr: '',
+      fullStr: String(dateInput),
+      dateLong: String(dateInput),
+      dateKey: '0000-00-00',
+      timestamp: 0
+    };
+  }
+
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const dateKey = `${year}-${month}-${day}`;
+
+  const dateStr = d.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric'
+  });
+
+  const timeStr = d.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+
+  const dateLong = d.toLocaleDateString(undefined, {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
+
+  return {
+    dateKey,
+    dateStr,
+    timeStr,
+    dateLong,
+    fullStr: `${dateStr}, ${timeStr}`,
+    timestamp: d.getTime()
+  };
+}
+
+/**
+ * Switch between Section 1 (Original Documents) and Section 2 (Splitted Documents).
+ */
+function switchVaultSubtab(subtab) {
+  state.vaultSubtab = subtab;
+  const origBtn = document.getElementById('vaultSubtabOriginal');
+  const splitBtn = document.getElementById('vaultSubtabSplit');
+  const origSec = document.getElementById('vaultOriginalSection');
+  const splitSec = document.getElementById('vaultSplitSection');
+
+  if (subtab === 'original') {
+    if (origBtn) origBtn.classList.add('active');
+    if (splitBtn) splitBtn.classList.remove('active');
+    if (origSec) origSec.style.display = 'block';
+    if (splitSec) splitSec.style.display = 'none';
+    if (!state.vaultOriginalDocs || !state.vaultOriginalDocs.length) {
+      loadVaultOriginalDocuments();
+    }
+  } else {
+    if (splitBtn) splitBtn.classList.add('active');
+    if (origBtn) origBtn.classList.remove('active');
+    if (splitSec) splitSec.style.display = 'block';
+    if (origSec) origSec.style.display = 'none';
+    if (!state.vaultSplitDocs || !state.vaultSplitDocs.length) {
+      loadVaultSplitDocuments();
+    }
   }
 }
 
+/**
+ * Master entry point: loads both sections and renders active subtab.
+ */
+async function loadVaultDocuments() {
+  await Promise.allSettled([
+    loadVaultOriginalDocuments(),
+    loadVaultSplitDocuments()
+  ]);
+}
+
+/**
+ * SECTION 1: Load all original documents uploaded by users.
+ */
+async function loadVaultOriginalDocuments() {
+  const container = document.getElementById('vaultOriginalGroupsContainer');
+  const badgeEl = document.getElementById('vaultOriginalCountBadge');
+  const statsEl = document.getElementById('vaultOriginalStatsText');
+
+  if (container) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 36px 20px; color: var(--text-secondary);">
+        <div class="spinner" style="margin: 0 auto 12px;"></div>
+        <div>Loading original uploaded documents...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const res = await fetch('/api/documents/original');
+    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    const docs = await res.json();
+    state.vaultOriginalDocs = Array.isArray(docs) ? docs : [];
+
+    if (badgeEl) badgeEl.textContent = state.vaultOriginalDocs.length;
+    populateVaultDateFilter('vaultOriginalDateFilter', state.vaultOriginalDocs);
+    filterOriginalDocuments();
+  } catch (err) {
+    if (container) {
+      container.innerHTML = `
+        <div class="vault-empty-state" style="color: var(--danger-text);">
+          <div style="font-weight: 700; margin-bottom: 6px;">Error Loading Original Documents</div>
+          <div>${escapeHtml(err.message)}</div>
+          <button class="btn btn-secondary btn-sm" onclick="loadVaultOriginalDocuments()" style="margin-top: 14px;">Try Again</button>
+        </div>
+      `;
+    }
+    if (statsEl) statsEl.textContent = 'Failed to load documents';
+  }
+}
+
+/**
+ * SECTION 2: Load all split documents generated by PDF Case Splitter.
+ */
+async function loadVaultSplitDocuments() {
+  const container = document.getElementById('vaultSplitGroupsContainer');
+  const badgeEl = document.getElementById('vaultSplitCountBadge');
+  const statsEl = document.getElementById('vaultSplitStatsText');
+
+  if (container) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 36px 20px; color: var(--text-secondary);">
+        <div class="spinner" style="margin: 0 auto 12px;"></div>
+        <div>Loading split case documents...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const res = await fetch('/api/documents');
+    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    const docs = await res.json();
+    state.vaultSplitDocs = Array.isArray(docs) ? docs : [];
+    state.allDocuments = state.vaultSplitDocs; // backward compatibility
+
+    if (badgeEl) badgeEl.textContent = state.vaultSplitDocs.length;
+    populateVaultDateFilter('vaultSplitDateFilter', state.vaultSplitDocs);
+    filterSplitDocuments();
+  } catch (err) {
+    if (container) {
+      container.innerHTML = `
+        <div class="vault-empty-state" style="color: var(--danger-text);">
+          <div style="font-weight: 700; margin-bottom: 6px;">Error Loading Splitted Documents</div>
+          <div>${escapeHtml(err.message)}</div>
+          <button class="btn btn-secondary btn-sm" onclick="loadVaultSplitDocuments()" style="margin-top: 14px;">Try Again</button>
+        </div>
+      `;
+    }
+    if (statsEl) statsEl.textContent = 'Failed to load documents';
+  }
+}
+
+/**
+ * Helper to dynamically populate date filter select with unique dates from dataset.
+ */
+function populateVaultDateFilter(selectId, docs) {
+  const select = document.getElementById(selectId);
+  if (!select) return;
+
+  const currentVal = select.value;
+  const dateMap = new Map();
+
+  docs.forEach(doc => {
+    const info = formatLocalDateTime(doc.created_at);
+    if (info.dateKey !== '0000-00-00' && !dateMap.has(info.dateKey)) {
+      dateMap.set(info.dateKey, info.dateStr);
+    }
+  });
+
+  // Sort dates descending (newest first)
+  const sortedDates = Array.from(dateMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+
+  let html = `<option value="all">${selectId.includes('Original') ? 'All Upload Dates' : 'All Generation Dates'}</option>`;
+  sortedDates.forEach(([dateKey, dateStr]) => {
+    html += `<option value="${dateKey}">${dateStr}</option>`;
+  });
+
+  select.innerHTML = html;
+  if (currentVal && dateMap.has(currentVal)) {
+    select.value = currentVal;
+  }
+}
+
+/**
+ * Filter Original Documents based on search input and date filter.
+ */
+function filterOriginalDocuments() {
+  const searchVal = document.getElementById('vaultOriginalSearchInput')?.value?.trim().toLowerCase() || '';
+  const dateFilter = document.getElementById('vaultOriginalDateFilter')?.value || 'all';
+
+  let filtered = state.vaultOriginalDocs;
+
+  if (searchVal) {
+    filtered = filtered.filter(doc => {
+      const fn = (doc.filename || '').toLowerCase();
+      const cr = (doc.case_reference || '').toLowerCase();
+      const allCr = Array.isArray(doc.case_references) ? doc.case_references.join(' ').toLowerCase() : '';
+      return fn.includes(searchVal) || cr.includes(searchVal) || allCr.includes(searchVal);
+    });
+  }
+
+  if (dateFilter !== 'all') {
+    filtered = filtered.filter(doc => {
+      const info = formatLocalDateTime(doc.created_at);
+      return info.dateKey === dateFilter;
+    });
+  }
+
+  renderOriginalGroups(filtered);
+}
+
+/**
+ * Filter Splitted Documents based on search, date, and access status.
+ */
+function filterSplitDocuments() {
+  const searchVal = document.getElementById('vaultSplitSearchInput')?.value?.trim().toLowerCase() || '';
+  const dateFilter = document.getElementById('vaultSplitDateFilter')?.value || 'all';
+  const statusFilter = document.getElementById('vaultSplitStatusFilter')?.value || 'all';
+
+  let filtered = state.vaultSplitDocs;
+
+  if (searchVal) {
+    filtered = filtered.filter(doc => {
+      const fn = (doc.filename || '').toLowerCase();
+      const on = (doc.original_document_name || '').toLowerCase();
+      const cr = (doc.case_reference || '').toLowerCase();
+      const seq = String(doc.sequence_number || '');
+      return fn.includes(searchVal) || on.includes(searchVal) || cr.includes(searchVal) || seq.includes(searchVal);
+    });
+  }
+
+  if (dateFilter !== 'all') {
+    filtered = filtered.filter(doc => {
+      const info = formatLocalDateTime(doc.created_at);
+      return info.dateKey === dateFilter;
+    });
+  }
+
+  if (statusFilter !== 'all') {
+    filtered = filtered.filter(doc => {
+      const isActive = doc.active_token && doc.active_token.is_active;
+      if (statusFilter === 'active') return isActive;
+      if (statusFilter === 'inactive') return !isActive;
+      return true;
+    });
+  }
+
+  renderSplitGroups(filtered);
+}
+
+/**
+ * Render Original Documents grouped by upload date (newest dates and uploads first).
+ */
+function renderOriginalGroups(docs) {
+  const container = document.getElementById('vaultOriginalGroupsContainer');
+  const statsEl = document.getElementById('vaultOriginalStatsText');
+  if (!container) return;
+
+  if (!docs.length) {
+    container.innerHTML = `
+      <div class="vault-empty-state">
+        <svg class="vault-empty-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="16" y1="13" x2="8" y2="13"></line>
+          <line x1="16" y1="17" x2="8" y2="17"></line>
+        </svg>
+        <div style="font-weight: 600; font-size: 14px; color: var(--navy-darkest); margin-bottom: 4px;">No Original Documents Found</div>
+        <div style="font-size: 12.5px;">Upload a legal PDF bundle to begin batch processing and storage.</div>
+        <button class="btn btn-primary btn-sm" onclick="switchTab('splitter')" style="margin-top: 14px;">+ Upload Legal Bundle</button>
+      </div>
+    `;
+    if (statsEl) statsEl.textContent = 'Showing 0 original documents';
+    return;
+  }
+
+  // 1. Group documents by local upload date
+  const groupsMap = new Map();
+  docs.forEach(doc => {
+    const info = formatLocalDateTime(doc.created_at);
+    if (!groupsMap.has(info.dateKey)) {
+      groupsMap.set(info.dateKey, {
+        dateKey: info.dateKey,
+        dateLong: info.dateLong,
+        items: []
+      });
+    }
+    groupsMap.get(info.dateKey).items.push({ doc, info });
+  });
+
+  // 2. Sort groups by date descending (Newest dates first)
+  const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  // 3. Within each group, sort documents descending by timestamp (Newest uploads first)
+  sortedGroups.forEach(grp => {
+    grp.items.sort((a, b) => b.info.timestamp - a.info.timestamp);
+  });
+
+  if (statsEl) {
+    const totalDocs = docs.length;
+    const totalDates = sortedGroups.length;
+    statsEl.innerHTML = `Showing <strong>${totalDocs}</strong> original ${totalDocs === 1 ? 'document' : 'documents'} across <strong>${totalDates}</strong> upload ${totalDates === 1 ? 'date' : 'dates'}`;
+  }
+
+  // 4. Render collapsible date groups efficiently using string builder
+  let html = '';
+  sortedGroups.forEach(grp => {
+    const isCollapsed = Boolean(state.collapsedGroups.original[grp.dateKey]);
+    html += `
+      <div class="vault-date-group" id="vaultGroup_orig_${grp.dateKey}">
+        <div class="vault-date-header" onclick="toggleDateGroup('original', '${grp.dateKey}')">
+          <div class="vault-date-header-left">
+            <span class="vault-chevron ${isCollapsed ? 'collapsed' : ''}" id="chevron_orig_${grp.dateKey}">▼</span>
+            <span class="vault-date-title">📅 ${escapeHtml(grp.dateLong)}</span>
+            <span class="badge vault-group-badge">${grp.items.length} ${grp.items.length === 1 ? 'Upload' : 'Uploads'}</span>
+          </div>
+          <div class="vault-date-header-right">
+            <span class="vault-toggle-hint">${isCollapsed ? 'Click to expand' : 'Click to collapse'}</span>
+          </div>
+        </div>
+
+        <div class="vault-date-body ${isCollapsed ? 'collapsed' : ''}" id="body_orig_${grp.dateKey}">
+          <table class="legal-table" style="margin: 0; border: none;">
+            <thead>
+              <tr>
+                <th style="min-width: 240px;">Document Name</th>
+                <th style="width: 90px;">File Type</th>
+                <th style="width: 100px;">Size</th>
+                <th style="min-width: 160px;">Case Reference</th>
+                <th style="min-width: 170px;">Upload Date & Time</th>
+                <th style="width: 220px; text-align: right;">Available Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${grp.items.map(({ doc, info }) => `
+                <tr>
+                  <td>
+                    <div class="vault-doc-title-row">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#80142B" stroke-width="2">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                      </svg>
+                      <div>
+                        <div style="font-weight: 700; color: var(--navy-darkest);">${escapeHtml(doc.filename)}</div>
+                        <div style="font-size: 11px; color: var(--text-secondary); margin-top: 1px;">
+                          ${doc.total_pages ? `${doc.total_pages} pages` : 'PDF Bundle'} &bull; ${doc.splits_count ? `${doc.splits_count} split cases generated` : 'Unsplit bundle'}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="vault-badge-pdf">${escapeHtml(doc.file_type || 'PDF')}</span>
+                  </td>
+                  <td>
+                    <strong>${formatBytes(doc.file_size)}</strong>
+                  </td>
+                  <td>
+                    <span class="ref-code" title="${escapeHtml(Array.isArray(doc.case_references) ? doc.case_references.join(', ') : doc.case_reference)}">
+                      ${escapeHtml(doc.case_reference || '—')}
+                    </span>
+                  </td>
+                  <td>
+                    <div class="vault-timestamp-cell">
+                      <div style="font-weight: 600; color: var(--navy-darkest); font-size: 12.5px;">${info.dateStr}</div>
+                      <div class="vault-time-exact">${info.timeStr}</div>
+                    </div>
+                  </td>
+                  <td style="text-align: right;">
+                    <div style="display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end;">
+                      <a href="${doc.view_url}" target="_blank" class="btn btn-primary btn-sm" title="View original uploaded PDF">
+                        Open
+                      </a>
+                      <a href="${doc.download_url}" class="btn btn-secondary btn-sm" title="Download original uploaded PDF">
+                        Download
+                      </a>
+                      <button type="button" class="btn btn-outline-burgundy btn-sm" onclick="resumeJob('${doc.id}')" title="Open in PDF Case Splitter">
+                        Process
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  });
+
+  container.innerHTML = html;
+}
+
+/**
+ * Render Splitted Documents grouped by split-generation date (newest dates and documents first).
+ */
+function renderSplitGroups(docs) {
+  const container = document.getElementById('vaultSplitGroupsContainer');
+  const statsEl = document.getElementById('vaultSplitStatsText');
+  if (!container) return;
+
+  if (!docs.length) {
+    container.innerHTML = `
+      <div class="vault-empty-state">
+        <svg class="vault-empty-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <circle cx="6" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <line x1="20" y1="4" x2="8.12" y2="15.88"></line>
+          <line x1="14.47" y1="14.48" x2="20" y2="20"></line>
+          <line x1="8.12" y1="8.12" x2="12" y2="12"></line>
+        </svg>
+        <div style="font-weight: 600; font-size: 14px; color: var(--navy-darkest); margin-bottom: 4px;">No Splitted Documents Found</div>
+        <div style="font-size: 12.5px;">Split a legal PDF bundle in the Splitter tab to generate verified case records.</div>
+      </div>
+    `;
+    if (statsEl) statsEl.textContent = 'Showing 0 split documents';
+    return;
+  }
+
+  // 1. Group documents by actual split-generation date
+  const groupsMap = new Map();
+  docs.forEach(doc => {
+    const info = formatLocalDateTime(doc.created_at);
+    if (!groupsMap.has(info.dateKey)) {
+      groupsMap.set(info.dateKey, {
+        dateKey: info.dateKey,
+        dateLong: info.dateLong,
+        items: []
+      });
+    }
+    groupsMap.get(info.dateKey).items.push({ doc, info });
+  });
+
+  // 2. Sort groups by date descending (Newest dates first)
+  const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  // 3. Within each group, sort documents descending by timestamp (Newest documents first)
+  sortedGroups.forEach(grp => {
+    grp.items.sort((a, b) => b.info.timestamp - a.info.timestamp);
+  });
+
+  if (statsEl) {
+    const totalDocs = docs.length;
+    const totalDates = sortedGroups.length;
+    statsEl.innerHTML = `Showing <strong>${totalDocs}</strong> split ${totalDocs === 1 ? 'document' : 'documents'} across <strong>${totalDates}</strong> generation ${totalDates === 1 ? 'date' : 'dates'}`;
+  }
+
+  // 4. Render collapsible date groups efficiently using string builder
+  let html = '';
+  sortedGroups.forEach(grp => {
+    const isCollapsed = Boolean(state.collapsedGroups.split[grp.dateKey]);
+    html += `
+      <div class="vault-date-group" id="vaultGroup_split_${grp.dateKey}">
+        <div class="vault-date-header" onclick="toggleDateGroup('split', '${grp.dateKey}')">
+          <div class="vault-date-header-left">
+            <span class="vault-chevron ${isCollapsed ? 'collapsed' : ''}" id="chevron_split_${grp.dateKey}">▼</span>
+            <span class="vault-date-title">📅 ${escapeHtml(grp.dateLong)}</span>
+            <span class="badge vault-group-badge">${grp.items.length} ${grp.items.length === 1 ? 'Case PDF' : 'Case PDFs'}</span>
+          </div>
+          <div class="vault-date-header-right">
+            <span class="vault-toggle-hint">${isCollapsed ? 'Click to expand' : 'Click to collapse'}</span>
+          </div>
+        </div>
+
+        <div class="vault-date-body ${isCollapsed ? 'collapsed' : ''}" id="body_split_${grp.dateKey}">
+          <table class="legal-table" style="margin: 0; border: none;">
+            <thead>
+              <tr>
+                <th style="min-width: 200px;">Document Name</th>
+                <th style="min-width: 170px;">Original Document</th>
+                <th style="min-width: 140px;">Case Reference</th>
+                <th style="width: 70px;">Seq #</th>
+                <th style="min-width: 130px;">Page Range</th>
+                <th style="width: 95px;">File Size</th>
+                <th style="width: 130px;">Access Status</th>
+                <th style="min-width: 160px;">Generation Date & Time</th>
+                <th style="width: 210px; text-align: right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${grp.items.map(({ doc, info }) => {
+                const tok = doc.active_token;
+                const hasActiveToken = tok && tok.is_active;
+                const viewUrl = hasActiveToken ? tok.view_url : '#';
+                const downloadUrl = hasActiveToken ? tok.download_url : '#';
+
+                let statusBadge = '<span class="badge badge-secondary">No Token</span>';
+                if (hasActiveToken) {
+                  statusBadge = '<span class="badge badge-confident">Active Token</span>';
+                } else if (tok && !tok.is_active) {
+                  statusBadge = '<span class="badge badge-danger">Revoked / Expired</span>';
+                }
+
+                return `
+                  <tr>
+                    <td>
+                      <div class="vault-doc-title-row">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#047857" stroke-width="2">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                          <polyline points="14 2 14 8 20 8"></polyline>
+                        </svg>
+                        <div style="font-weight: 700; color: var(--navy-darkest); word-break: break-word;">${escapeHtml(doc.filename)}</div>
+                      </div>
+                    </td>
+                    <td>
+                      <div class="vault-orig-name-tag" title="Original parent legal bundle">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                        </svg>
+                        <span>${escapeHtml(doc.original_document_name || '—')}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span class="ref-code">${escapeHtml(doc.case_reference)}</span>
+                    </td>
+                    <td>
+                      <strong>${doc.sequence_number}</strong>
+                    </td>
+                    <td style="font-size: 12.5px; white-space: nowrap;">
+                      Pages ${doc.start_page}–${doc.end_page} <span style="color: var(--text-secondary); font-size: 11px;">(${doc.page_count} pp.)</span>
+                    </td>
+                    <td>
+                      ${formatBytes(doc.file_size)}
+                    </td>
+                    <td>
+                      ${statusBadge}
+                    </td>
+                    <td>
+                      <div class="vault-timestamp-cell">
+                        <div style="font-weight: 600; color: var(--navy-darkest); font-size: 12.5px;">${info.dateStr}</div>
+                        <div class="vault-time-exact">${info.timeStr}</div>
+                      </div>
+                    </td>
+                    <td style="text-align: right;">
+                      <div style="display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end;">
+                        ${hasActiveToken ? `
+                          <a href="${viewUrl}" target="_blank" class="btn btn-primary btn-sm" title="Open verified PDF document">
+                            Open
+                          </a>
+                          <button type="button" class="btn btn-secondary btn-sm" onclick="copyLink('${viewUrl}')" title="Copy secure token URL">
+                            Copy
+                          </button>
+                          <button type="button" class="btn btn-outline-burgundy btn-sm" onclick="revokeDocLink('${doc.id}')" title="Revoke access link">
+                            Revoke
+                          </button>
+                        ` : `
+                          <button type="button" class="btn btn-secondary btn-sm" onclick="recreateToken('${doc.id}')" title="Generate fresh access link">
+                            Re-issue Link
+                          </button>
+                        `}
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  });
+
+  container.innerHTML = html;
+}
+
+/**
+ * Toggle collapse/expand for a specific date group.
+ */
+function toggleDateGroup(section, dateKey) {
+  state.collapsedGroups[section][dateKey] = !state.collapsedGroups[section][dateKey];
+  const isCollapsed = state.collapsedGroups[section][dateKey];
+
+  const prefix = section === 'original' ? 'orig' : 'split';
+  const chevron = document.getElementById(`chevron_${prefix}_${dateKey}`);
+  const body = document.getElementById(`body_${prefix}_${dateKey}`);
+
+  if (chevron) {
+    if (isCollapsed) {
+      chevron.classList.add('collapsed');
+    } else {
+      chevron.classList.remove('collapsed');
+    }
+  }
+
+  if (body) {
+    if (isCollapsed) {
+      body.classList.add('collapsed');
+    } else {
+      body.classList.remove('collapsed');
+    }
+  }
+}
+
+/**
+ * Global Expand All / Collapse All toggle for all date groups in a section.
+ */
+function toggleAllGroups(section, expand) {
+  const docs = section === 'original' ? state.vaultOriginalDocs : state.vaultSplitDocs;
+  docs.forEach(doc => {
+    const info = formatLocalDateTime(doc.created_at);
+    state.collapsedGroups[section][info.dateKey] = !expand;
+  });
+
+  if (section === 'original') {
+    filterOriginalDocuments();
+  } else {
+    filterSplitDocuments();
+  }
+}
+
+/**
+ * Re-issue an active secure link for a document.
+ */
 async function recreateToken(docId) {
   try {
     const res = await fetch(`/api/documents/${docId}/link`, { method: 'GET' });
     if (!res.ok) throw new Error('Could not re-issue link');
-    showToast('New access link generated.', 'success');
-    loadVaultDocuments();
+    showToast('New secure access link generated.', 'success');
+    loadVaultSplitDocuments();
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+
+/**
+ * Revoke an active secure access link.
+ */
+async function revokeDocLink(docId) {
+  if (!confirm('Are you sure you want to revoke this document link? Recipients will no longer be able to open it.')) return;
+  try {
+    const res = await fetch(`/api/documents/${docId}/revoke-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Revoked via LexFlow dashboard' })
+    });
+    if (!res.ok) throw new Error('Revocation failed');
+    showToast('Document access link has been revoked.', 'warning');
+    if (state.activeJobId) loadSplitLinks(state.activeJobId);
+    loadVaultSplitDocuments();
   } catch (err) {
     showToast(err.message, 'danger');
   }

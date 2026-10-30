@@ -4,12 +4,13 @@ import logging
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
-from backend.app.models import Document, AccessToken, AuditLog, PDFJob
+from backend.app.models import Document, AccessToken, AuditLog, PDFJob, DetectedCase
 from backend.app.schemas import (
-    DocumentResponse, AccessTokenResponse, RevokeTokenRequest,
+    DocumentResponse, OriginalDocumentResponse, AccessTokenResponse, RevokeTokenRequest,
     RevokeTokenResponse, GenerateLinkRequest, AuditLogResponse
 )
 from backend.app.storage import storage
@@ -29,44 +30,54 @@ def list_documents(
 ):
     """
     List authorized split case documents. Supports filtering by job_id and text search.
+    Populates original_document_name from parent PDFJob.
+    Batch-fetches access tokens to eliminate N+1 query overhead.
     """
-    query = db.query(Document)
+    query = db.query(Document, PDFJob.filename.label("original_document_name")).outerjoin(
+        PDFJob, Document.job_id == PDFJob.id
+    )
     if job_id:
         query = query.filter(Document.job_id == job_id)
     if search:
         search_pattern = f"%{search.strip()}%"
         query = query.filter(
             (Document.case_reference.ilike(search_pattern)) |
-            (Document.filename.ilike(search_pattern))
+            (Document.filename.ilike(search_pattern)) |
+            (PDFJob.filename.ilike(search_pattern))
         )
 
-    documents = query.order_by(Document.created_at.desc(), Document.sequence_number.asc()).all()
+    results = query.order_by(Document.created_at.desc(), Document.sequence_number.asc()).all()
+    if not results:
+        return []
 
-    res = []
-    for doc in documents:
-        # Find latest active token
-        active_tok = db.query(AccessToken).filter(
-            AccessToken.document_id == doc.id,
-            AccessToken.is_active == True
-        ).order_by(AccessToken.created_at.desc()).first()
+    doc_ids = [doc.id for doc, _ in results]
 
-        tok_resp = None
-        if active_tok:
-            urls = build_document_urls(active_tok.token)
-            tok_resp = {
-                "id": active_tok.id,
-                "document_id": active_tok.document_id,
-                "token": active_tok.token,
-                "is_active": active_tok.is_active,
-                "expires_at": active_tok.expires_at,
-                "access_count": active_tok.access_count,
-                "created_at": active_tok.created_at,
-                "revoked_at": active_tok.revoked_at,
-                "revoked_reason": active_tok.revoked_reason,
+    # Batch query active tokens for all returned documents
+    active_tokens = db.query(AccessToken).filter(
+        AccessToken.document_id.in_(doc_ids),
+        AccessToken.is_active == True
+    ).order_by(AccessToken.created_at.desc()).all()
+
+    token_map = {}
+    for tok in active_tokens:
+        if tok.document_id not in token_map:
+            urls = build_document_urls(tok.token)
+            token_map[tok.document_id] = {
+                "id": tok.id,
+                "document_id": tok.document_id,
+                "token": tok.token,
+                "is_active": tok.is_active,
+                "expires_at": tok.expires_at,
+                "access_count": tok.access_count,
+                "created_at": tok.created_at,
+                "revoked_at": tok.revoked_at,
+                "revoked_reason": tok.revoked_reason,
                 "view_url": urls["view_url"],
                 "download_url": urls["download_url"]
             }
 
+    res = []
+    for doc, orig_name in results:
         res.append({
             "id": doc.id,
             "job_id": doc.job_id,
@@ -77,12 +88,188 @@ def list_documents(
             "end_page": doc.end_page,
             "page_count": doc.page_count,
             "filename": doc.filename,
+            "original_document_name": orig_name or "—",
+            "document_type": getattr(doc, "document_type", "split") or "split",
             "file_size": doc.file_size,
             "sha256_hash": doc.sha256_hash,
             "created_at": doc.created_at,
-            "active_token": tok_resp
+            "active_token": token_map.get(doc.id)
         })
     return res
+
+
+@router.get("/original", response_model=List[OriginalDocumentResponse])
+def list_original_documents(
+    search: Optional[str] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    List all original PDF documents uploaded by users.
+    Grouped and ordered with newest upload dates and exact timestamps first.
+    Includes detected case references, file size, status, and action URLs.
+    """
+    query = db.query(PDFJob)
+    if search:
+        search_pattern = f"%{search.strip()}%"
+        job_ids_with_case = db.query(DetectedCase.job_id).filter(
+            DetectedCase.case_reference.ilike(search_pattern)
+        ).subquery()
+        query = query.filter(
+            (PDFJob.filename.ilike(search_pattern)) |
+            (PDFJob.id.in_(job_ids_with_case))
+        )
+
+    jobs = query.order_by(PDFJob.created_at.desc()).all()
+    if not jobs:
+        return []
+
+    job_ids = [j.id for j in jobs]
+
+    # Pre-fetch detected cases for these jobs in a single query
+    cases = db.query(
+        DetectedCase.job_id,
+        DetectedCase.case_reference
+    ).filter(DetectedCase.job_id.in_(job_ids)).all()
+
+    cases_by_job = {}
+    for j_id, c_ref in cases:
+        if j_id not in cases_by_job:
+            cases_by_job[j_id] = []
+        if c_ref and c_ref not in cases_by_job[j_id]:
+            cases_by_job[j_id].append(c_ref)
+
+    # Pre-fetch split documents count for these jobs
+    split_counts = dict(
+        db.query(Document.job_id, func.count(Document.id))
+        .filter(Document.job_id.in_(job_ids))
+        .group_by(Document.job_id)
+        .all()
+    )
+
+    # Pre-fetch total cases count
+    total_cases_counts = dict(
+        db.query(DetectedCase.job_id, func.count(DetectedCase.id))
+        .filter(DetectedCase.job_id.in_(job_ids))
+        .group_by(DetectedCase.job_id)
+        .all()
+    )
+
+    res = []
+    for j in jobs:
+        c_refs = cases_by_job.get(j.id, [])
+        if c_refs:
+            if len(c_refs) == 1:
+                ref_display = c_refs[0]
+            else:
+                ref_display = f"{c_refs[0]} (+{len(c_refs)-1} more)"
+        else:
+            ref_display = "—"
+
+        ext = "PDF"
+        if "." in j.filename:
+            ext = j.filename.rsplit(".", 1)[1].upper()
+
+        res.append({
+            "id": j.id,
+            "job_id": j.id,
+            "filename": j.filename,
+            "file_type": ext,
+            "file_size": j.file_size or 0,
+            "total_pages": j.total_pages or 0,
+            "case_reference": ref_display,
+            "case_references": c_refs,
+            "cases_count": total_cases_counts.get(j.id, 0),
+            "splits_count": split_counts.get(j.id, 0),
+            "status": j.status,
+            "created_at": j.created_at,
+            "updated_at": j.updated_at,
+            "view_url": f"/api/documents/original/{j.id}/view",
+            "download_url": f"/api/documents/original/{j.id}/download"
+        })
+    return res
+
+
+@router.get("/original/{job_id}/view")
+def view_original_document(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Stream the original uploaded PDF document inline in the browser.
+    """
+    job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Original document not found.")
+
+    try:
+        file_path = storage.get_file_path(job.storage_path)
+    except Exception as e:
+        logger.error(f"Failed to resolve path for job {job_id}: {e}")
+        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
+
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Original document file not found on disk.")
+
+    record_audit_event(
+        db,
+        event_type="ORIGINAL_DOCUMENT_VIEW",
+        job_id=job.id,
+        request=request,
+        details={"filename": job.filename, "file_size": job.file_size}
+    )
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{job.filename}"',
+            "Cache-Control": "private, no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
+
+
+@router.get("/original/{job_id}/download")
+def download_original_document(
+    job_id: str,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Download the original uploaded PDF document as an attachment.
+    """
+    job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Original document not found.")
+
+    try:
+        file_path = storage.get_file_path(job.storage_path)
+    except Exception as e:
+        logger.error(f"Failed to resolve path for job {job_id}: {e}")
+        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
+
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Original document file not found on disk.")
+
+    record_audit_event(
+        db,
+        event_type="ORIGINAL_DOCUMENT_DOWNLOAD",
+        job_id=job.id,
+        request=request,
+        details={"filename": job.filename, "file_size": job.file_size}
+    )
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        filename=job.filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{job.filename}"',
+            "Cache-Control": "private, no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
@@ -114,6 +301,8 @@ def get_document(document_id: str, db: Session = Depends(get_db)):
             "download_url": urls["download_url"]
         }
 
+    orig_name = doc.job.filename if doc.job else "—"
+
     return {
         "id": doc.id,
         "job_id": doc.job_id,
@@ -124,6 +313,8 @@ def get_document(document_id: str, db: Session = Depends(get_db)):
         "end_page": doc.end_page,
         "page_count": doc.page_count,
         "filename": doc.filename,
+        "original_document_name": orig_name,
+        "document_type": getattr(doc, "document_type", "split") or "split",
         "file_size": doc.file_size,
         "sha256_hash": doc.sha256_hash,
         "created_at": doc.created_at,

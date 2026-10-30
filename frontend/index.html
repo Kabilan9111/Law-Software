@@ -377,35 +377,138 @@
         </section>
 
         <!-- ================================================================ -->
-        <!-- TAB 2: Document Vault -->
+        <!-- ================================================================ -->
+        <!-- TAB 2: Document Vault (Reorganized into Original & Splitted Sections) -->
         <!-- ================================================================ -->
         <section id="tab-vault" class="tab-content" style="display: none;">
           <div class="card">
-            <div class="card-header">
-              <h2>Document Vault — Authorized Split Legal Records</h2>
-              <div style="display: flex; gap: 8px;">
-                <input type="text" id="vaultSearchInput" class="form-input" placeholder="Search by case reference..." style="width: 240px;">
-                <button class="btn btn-secondary btn-sm" onclick="loadVaultDocuments()">Filter</button>
+            <div class="card-header" style="flex-direction: column; align-items: stretch; gap: 14px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                <div>
+                  <h2 style="margin: 0; font-family: var(--font-heading); font-size: 20px; color: var(--navy-darkest);">
+                    Document Vault
+                  </h2>
+                  <p style="margin: 4px 0 0; font-size: 13px; color: var(--text-secondary);">
+                    Repository for original uploaded legal bundles and verified case PDFs.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Vault Navigation Tabs: Exactly Two Categories -->
+              <div class="vault-subtabs-bar" role="tablist">
+                <button type="button" class="vault-subtab-btn active" id="vaultSubtabOriginal" onclick="switchVaultSubtab('original')">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="16" y1="13" x2="8" y2="13"></line>
+                    <line x1="16" y1="17" x2="8" y2="17"></line>
+                    <polyline points="10 9 9 9 8 9"></polyline>
+                  </svg>
+                  <span>Original Documents</span>
+                  <span class="vault-tab-count" id="vaultOriginalCountBadge">0</span>
+                </button>
+                <button type="button" class="vault-subtab-btn" id="vaultSubtabSplit" onclick="switchVaultSubtab('split')">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="6" cy="6" r="3"></circle>
+                    <circle cx="6" cy="18" r="3"></circle>
+                    <line x1="20" y1="4" x2="8.12" y2="15.88"></line>
+                    <line x1="14.47" y1="14.48" x2="20" y2="20"></line>
+                    <line x1="8.12" y1="8.12" x2="12" y2="12"></line>
+                  </svg>
+                  <span>Splitted Documents</span>
+                  <span class="vault-tab-count" id="vaultSplitCountBadge">0</span>
+                </button>
               </div>
             </div>
+
             <div class="card-body">
-              <div class="table-responsive">
-                <table class="legal-table">
-                  <thead>
-                    <tr>
-                      <th>Case Reference</th>
-                      <th>Sequence</th>
-                      <th>Page Range</th>
-                      <th>File Size</th>
-                      <th>Access Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="vaultTableBody">
-                    <!-- Populated via API -->
-                  </tbody>
-                </table>
+              <!-- CATEGORY A: Original Documents -->
+              <div id="vaultOriginalSection" class="vault-section-panel">
+                <div class="vault-toolbar">
+                  <div class="vault-toolbar-left">
+                    <div class="vault-search-box">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <input type="text" id="vaultOriginalSearchInput" class="form-input" placeholder="Search original documents by name, case reference..." oninput="filterOriginalDocuments()">
+                    </div>
+                    <select id="vaultOriginalDateFilter" class="form-select vault-filter-select" onchange="filterOriginalDocuments()">
+                      <option value="all">All Upload Dates</option>
+                    </select>
+                  </div>
+                  <div class="vault-toolbar-right">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllGroups('original', true)">Expand All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllGroups('original', false)">Collapse All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="loadVaultOriginalDocuments()" title="Refresh original documents">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                      </svg>
+                      Refresh
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="switchTab('splitter')" title="Upload legal bundle in PDF Case Splitter">
+                      + Upload Legal Bundle
+                    </button>
+                  </div>
+                </div>
+
+                <div class="vault-summary-bar" id="vaultOriginalSummaryBar">
+                  <span id="vaultOriginalStatsText">Loading original documents...</span>
+                </div>
+
+                <div id="vaultOriginalGroupsContainer" class="vault-groups-container">
+                  <!-- Collapsible date groups populated by loadVaultOriginalDocuments() -->
+                </div>
               </div>
+
+              <!-- CATEGORY B: Splitted Documents -->
+              <div id="vaultSplitSection" class="vault-section-panel" style="display: none;">
+                <div class="vault-toolbar">
+                  <div class="vault-toolbar-left">
+                    <div class="vault-search-box">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <input type="text" id="vaultSplitSearchInput" class="form-input" placeholder="Search by case ref, document name, original bundle..." oninput="filterSplitDocuments()">
+                    </div>
+                    <select id="vaultSplitDateFilter" class="form-select vault-filter-select" onchange="filterSplitDocuments()">
+                      <option value="all">All Generation Dates</option>
+                    </select>
+                    <select id="vaultSplitStatusFilter" class="form-select vault-filter-select" onchange="filterSplitDocuments()">
+                      <option value="all">All Access Statuses</option>
+                      <option value="active">Active Token</option>
+                      <option value="inactive">Revoked / Expired / No Token</option>
+                    </select>
+                  </div>
+                  <div class="vault-toolbar-right">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllGroups('split', true)">Expand All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllGroups('split', false)">Collapse All</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="loadVaultSplitDocuments()" title="Refresh split documents">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                      </svg>
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+
+                <div class="vault-summary-bar" id="vaultSplitSummaryBar">
+                  <span id="vaultSplitStatsText">Loading splitted documents...</span>
+                </div>
+
+                <div id="vaultSplitGroupsContainer" class="vault-groups-container">
+                  <!-- Collapsible date groups populated by loadVaultSplitDocuments() -->
+                </div>
+              </div>
+
+              <!-- Hidden legacy compatibility hooks -->
+              <input type="hidden" id="vaultSearchInput" value="">
+              <div style="display: none;"><tbody id="vaultTableBody"></tbody></div>
             </div>
           </div>
         </section>
