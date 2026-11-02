@@ -1618,3 +1618,501 @@ body {
   display: inline-block;
 }
 
+
+/* ==========================================================================
+   Email Intelligence Centre (EIT) — Advanced Tracking Dashboard Styles
+   ========================================================================== */
+
+/* --- Stats Row --- */
+.eit-stats-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 1100px) {
+  .eit-stats-row { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 700px) {
+  .eit-stats-row { grid-template-columns: repeat(2, 1fr); }
+}
+
+.eit-stat-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.15s ease;
+}
+
+.eit-stat-card:hover {
+  box-shadow: 0 3px 10px rgba(0,0,0,0.08);
+}
+
+.eit-stat-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  flex-shrink: 0;
+}
+
+.eit-icon-total    { background: #EFF6FF; color: #1D4ED8; }
+.eit-icon-delivered{ background: #ECFDF5; color: #047857; }
+.eit-icon-sent     { background: #F0FDF4; color: #15803D; }
+.eit-icon-failed   { background: #FEF2F2; color: #B91C1C; }
+.eit-icon-pending  { background: #FEF9C3; color: #92400E; }
+
+.eit-stat-body { flex: 1; min-width: 0; }
+
+.eit-stat-value {
+  font-family: var(--font-heading);
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--navy-darkest);
+  line-height: 1.1;
+}
+
+.eit-stat-green { color: #047857; }
+.eit-stat-blue  { color: #1D4ED8; }
+.eit-stat-red   { color: #B91C1C; }
+.eit-stat-amber { color: #92400E; }
+
+.eit-stat-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  font-weight: 500;
+}
+
+/* --- Card Header --- */
+.eit-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-bottom: 0;
+}
+
+.eit-header-left { flex: 1 1 260px; }
+
+.eit-header-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.eit-search-input {
+  width: 230px;
+}
+
+/* --- Legend Bar --- */
+.eit-legend-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 8px 20px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-light);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.eit-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+}
+
+.eit-indicator {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.eit-ind-yes    { background: #10B981; }
+.eit-ind-doc-open { background: #3B82F6; }
+.eit-ind-doc-dl { background: #8B5CF6; }
+.eit-ind-no     { background: #CBD5E1; }
+
+.eit-legend-note {
+  font-style: italic;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+/* --- Group Mini Stats --- */
+.eit-group-mini-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eit-mini-stat {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 12px;
+  gap: 3px;
+}
+
+.eit-ms-delivered { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+.eit-ms-failed    { background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
+.eit-ms-open      { background: #EFF6FF; color: #1E40AF; border: 1px solid #BFDBFE; }
+.eit-ms-doc       { background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; }
+.eit-ms-dl        { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
+
+/* --- EIT Table --- */
+.eit-table {
+  margin: 0;
+  border: none;
+}
+
+.eit-th-name    { min-width: 160px; }
+.eit-th-subject { min-width: 180px; }
+.eit-th-docs    { width: 60px; text-align: center; }
+.eit-th-sent    { min-width: 140px; }
+.eit-th-status  { width: 110px; }
+.eit-th-track   { width: 130px; }
+.eit-th-action  { width: 110px; text-align: right; }
+
+.eit-row:hover {
+  background: #F8FAFC;
+}
+
+.eit-recipient-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--navy-darkest);
+}
+
+.eit-recipient-email {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+  font-family: var(--font-mono);
+}
+
+.eit-subject-cell {
+  font-size: 12.5px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eit-docs-cell {
+  text-align: center;
+}
+
+.eit-date-primary {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--navy-darkest);
+}
+
+.eit-indicator-cell {
+  white-space: nowrap;
+}
+
+.eit-action-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.eit-view-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+
+/* Tracking indicator pills */
+.eit-ind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+
+.eit-pill-yes { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+.eit-pill-no  { background: #F8FAFC; color: #94A3B8; border: 1px solid #E2E8F0; }
+
+/* Loading state */
+.eit-loading {
+  text-align: center;
+  padding: 40px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* --- Advanced Modal --- */
+.eit-modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  background: rgba(12, 19, 34, 0.65);
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(2px);
+}
+
+.eit-modal-backdrop.open {
+  display: flex;
+}
+
+.eit-modal-window {
+  background: #fff;
+  border-radius: 12px;
+  max-width: 920px;
+  width: 96%;
+  max-height: 90vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
+}
+
+.eit-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 24px;
+  background: var(--navy-darkest);
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.eit-modal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.eit-modal-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--primary-burgundy);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-heading);
+  font-size: 20px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.eit-modal-recipient-name {
+  font-family: var(--font-heading);
+  font-size: 17px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.eit-modal-recipient-email {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.65);
+  margin-top: 2px;
+  font-family: var(--font-mono);
+}
+
+.eit-modal-close {
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+  color: #fff;
+  font-size: 18px;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 6px;
+  line-height: 1;
+  transition: background 0.15s;
+}
+
+.eit-modal-close:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.eit-modal-body {
+  overflow-y: auto;
+  padding: 22px 24px;
+  flex: 1;
+}
+
+/* --- Summary Strip --- */
+.eit-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px 16px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+
+.eit-summary-item {}
+
+.eit-summary-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin-bottom: 3px;
+}
+
+.eit-summary-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--navy-darkest);
+}
+
+/* --- Section Headings --- */
+.eit-section-heading {
+  font-family: var(--font-heading);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--navy-darkest);
+  margin: 18px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 2px solid var(--primary-burgundy);
+  display: inline-block;
+}
+
+/* --- Tracking Pills Grid --- */
+.eit-track-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+@media (max-width: 700px) {
+  .eit-track-grid { grid-template-columns: 1fr; }
+}
+
+.eit-track-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.eit-tpill-yes  { background: #ECFDF5; border-color: #A7F3D0; }
+.eit-tpill-no   { background: #F8FAFC; border-color: #E2E8F0; }
+.eit-tpill-doc  { background: #EEF2FF; border-color: #C7D2FE; }
+.eit-tpill-dl   { background: #F5F3FF; border-color: #DDD6FE; }
+
+.eit-tpill-icon {
+  font-size: 20px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.eit-tpill-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--navy-darkest);
+  margin-bottom: 2px;
+}
+
+.eit-tpill-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.eit-tpill-warn {
+  font-size: 10.5px;
+  color: #92400E;
+  margin-top: 4px;
+  font-style: italic;
+}
+
+/* --- Document Panel --- */
+.eit-doc-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 14px 18px;
+  flex-wrap: wrap;
+}
+
+.eit-doc-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.eit-doc-name {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--navy-darkest);
+  word-break: break-all;
+}
+
+.eit-doc-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.eit-event-table {
+  font-size: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* --- Timeline enhancements for EIT --- */
+.eit-pixel-warning {
+  font-size: 10.5px;
+  color: #92400E;
+  background: #FEF9C3;
+  border: 1px solid #FDE68A;
+  border-radius: 4px;
+  padding: 3px 8px;
+  margin-top: 4px;
+  display: inline-block;
+  font-style: italic;
+}
+
+/* Timeline dot types */
+.tracking-timeline-dot.opened   { background: #3B82F6; box-shadow: 0 0 0 2px #BFDBFE; }
+.tracking-timeline-dot.doc      { background: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
+.tracking-timeline-dot.download { background: #7C3AED; box-shadow: 0 0 0 2px #DDD6FE; }
+
+.tracking-timeline-item {
+  display: flex;
+  gap: 14px;
+}

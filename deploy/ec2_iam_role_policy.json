@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LexFlowS3BucketAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::lexflow-ggs-associates-documents-090369079963-ap-south-2-an"
+    },
+    {
+      "Sid": "LexFlowS3ObjectOperations",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::lexflow-ggs-associates-documents-090369079963-ap-south-2-an/*"
+    }
+  ]
+}
+

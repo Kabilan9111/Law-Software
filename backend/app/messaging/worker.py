@@ -130,6 +130,15 @@ def execute_messaging_job_sync(job_id: str):
                         + "</div>"
                     )
 
+                    # Inject tracking pixel for email-open detection
+                    # Note: pixel fires when email client loads images — NOT proof of reading
+                    base_url = (getattr(settings, 'BASE_URL', None) or f"http://{settings.HOST}:{settings.PORT}").rstrip('/')
+                    pixel_url = f"{base_url}/api/messaging/pixel/{recipient.id}.gif"
+                    html_content = html_content + (
+                        f'<img src="{pixel_url}" width="1" height="1" alt="" '
+                        f'style="display:none;border:0;outline:none;text-decoration:none;" />'
+                    )
+
                     # Check if Case PDF delivery is required for this campaign/job
                     is_pdf_required = getattr(job, "require_case_pdf", False) or settings.REQUIRE_CASE_PDF_DELIVERY
 

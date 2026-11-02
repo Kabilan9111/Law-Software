@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
+from backend.app.config import settings
 from backend.app.storage import storage
 from backend.app.security import verify_access_token
 from backend.app.audit import record_audit_event
@@ -78,7 +79,14 @@ def access_document_by_token(
         file_path = storage.get_file_path(doc.storage_key)
     except FileNotFoundError:
         logger.error(f"Storage file missing for document {doc.id}: {doc.storage_key}")
-        raise HTTPException(status_code=500, detail="The physical document file could not be located in private storage.")
+        if raw or "text/html" not in request.headers.get("accept", ""):
+            raise HTTPException(status_code=404, detail="The physical document file could not be located in private storage.")
+        return generate_error_html(
+            title="404 — Document Not Found",
+            subtitle="The physical document file could not be located in storage.",
+            description="The document metadata exists in the database, but the physical PDF file could not be located in local storage or AWS S3.",
+            status_code=404
+        )
 
     # Record access audit event
     action_type = "DOCUMENT_DOWNLOAD" if download else "DOCUMENT_ACCESS"
@@ -98,6 +106,17 @@ def access_document_by_token(
 
     # 1. Attachment download request
     if download:
+        if request.query_params.get("presigned"):
+            presigned_url = storage.generate_presigned_url(
+                doc.storage_key,
+                filename=doc.filename,
+                expires_in=settings.S3_PRESIGNED_EXPIRY_SECONDS,
+                inline=False
+            )
+            if presigned_url:
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(url=presigned_url, status_code=307)
+
         return FileResponse(
             path=str(file_path),
             media_type="application/pdf",

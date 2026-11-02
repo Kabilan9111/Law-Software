@@ -64,14 +64,27 @@ app.include_router(messaging.router)
 
 
 # Health & Diagnostics
+@app.get("/docs", include_in_schema=False)
+def redirect_docs():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/api/docs")
+
+@app.get("/health", include_in_schema=False)
+def redirect_health():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/api/health")
+
 @app.get("/api/health")
 def health_check():
     return {
         "status": "healthy",
         "app": "LexFlow",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "environment": settings.APP_ENV,
         "tesseract_available": is_tesseract_available(),
+        "storage_provider": "S3StorageProvider" if getattr(settings, "AWS_S3_BUCKET", None) else "LocalStorageProvider",
+        "s3_bucket": settings.AWS_S3_BUCKET,
+        "s3_region": settings.AWS_REGION,
         "storage_dir": str(settings.STORAGE_BASE_DIR)
     }
 

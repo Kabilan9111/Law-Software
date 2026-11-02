@@ -350,7 +350,14 @@ def find_latest_case_document_for_client(
 
     # Also search by name pattern in standalone Document records if not found by exact key
     if not candidate_documents and name_regex:
-        vault_docs = db.query(Document).filter(Document.page_count <= 25).all()
+        tokens = [t for t in re.findall(r'[A-Za-z0-9]+', clean_name) if len(t) >= 3]
+        if tokens:
+            from sqlalchemy import or_
+            token_filters = [or_(Document.case_reference.ilike(f"%{tok}%"), Document.filename.ilike(f"%{tok}%")) for tok in tokens]
+            vault_docs = db.query(Document).filter(Document.page_count <= 25, or_(*token_filters)).limit(25).all()
+        else:
+            vault_docs = []
+
         for vd in vault_docs:
             if name_regex.search(vd.case_reference) or name_regex.search(vd.filename):
                 if check_pdf_file_exists(vd.storage_key):
@@ -366,13 +373,14 @@ def find_latest_case_document_for_client(
     # --------------------------------------------------------------------------
     # Step B: Search Inside Combined PDFs in Document Vault (PDFJobs)
     # --------------------------------------------------------------------------
-    if name_regex:
+    if not candidate_documents and name_regex:
         # Query uploaded combined PDF jobs, newest first
-        pdf_jobs = db.query(PDFJob).order_by(desc(PDFJob.created_at)).all()
+        pdf_jobs = db.query(PDFJob).order_by(desc(PDFJob.created_at)).limit(15).all()
         for pj in pdf_jobs:
             extracted_doc = search_and_extract_from_combined_pdf(db, pj, clean_name, name_regex)
             if extracted_doc:
                 candidate_documents.append(extracted_doc)
+                break
 
     if not candidate_documents:
         return None

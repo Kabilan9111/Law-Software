@@ -1192,7 +1192,304 @@ def get_client_tracking_detail(
     )
 
 
-# --- 9. Provider Readiness Status ---
+# --- 9. Batch Email Activity Dashboard ---
+
+@router.get("/batch-email-activity")
+def get_batch_email_activity(
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db)
+):
+    """
+    Advanced Email Intelligence Centre: paginated list of email recipients with
+    pre-computed tracking indicators (email_opened, doc_opened, doc_downloaded).
+    Ordered by creation date descending. Grouped by date on the frontend.
+    """
+    query = (
+        db.query(MessagingRecipient)
+        .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+        .filter(MessagingJob.channel == "email")
+        .filter(MessagingRecipient.is_valid_for_channel == True)
+        .filter(MessagingRecipient.status != "skipped")
+    )
+    if search:
+        pat = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                MessagingRecipient.normalized_name.ilike(pat),
+                MessagingRecipient.raw_name.ilike(pat),
+                MessagingRecipient.normalized_email.ilike(pat),
+                MessagingRecipient.raw_email.ilike(pat),
+            )
+        )
+    if status_filter and status_filter != "all":
+        query = query.filter(MessagingRecipient.status == status_filter.lower())
+
+    total = query.count()
+    recipients = (
+        query.order_by(desc(MessagingRecipient.created_at))
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    # Batch-load pixel open events for all fetched recipients to avoid N+1 queries
+    recipient_ids = [r.id for r in recipients]
+    pixel_open_map = {}  # recipient_id -> earliest event_timestamp ISO
+    if recipient_ids:
+        pixel_events = (
+            db.query(EmailDeliveryEvent.recipient_id, EmailDeliveryEvent.event_timestamp)
+            .filter(
+                EmailDeliveryEvent.recipient_id.in_(recipient_ids),
+                EmailDeliveryEvent.event_type == "email_opened"
+            )
+            .order_by(EmailDeliveryEvent.event_timestamp.asc())
+            .all()
+        )
+        for pe in pixel_events:
+            if pe.recipient_id not in pixel_open_map and pe.event_timestamp:
+                pixel_open_map[pe.recipient_id] = pe.event_timestamp.isoformat()
+
+    # Batch-load document access/download counts for all document_ids present
+    doc_ids = list({r.document_id for r in recipients if r.document_id})
+    doc_access_map: dict = {}   # document_id -> {access_count, download_count, first_access}
+    if doc_ids:
+        access_rows = (
+            db.query(AuditLog.document_id, AuditLog.event_type, func.count(AuditLog.id))
+            .filter(
+                AuditLog.document_id.in_(doc_ids),
+                AuditLog.event_type.in_(["DOCUMENT_ACCESS", "DOCUMENT_DOWNLOAD"])
+            )
+            .group_by(AuditLog.document_id, AuditLog.event_type)
+            .all()
+        )
+        for did, etype, cnt in access_rows:
+            if did not in doc_access_map:
+                doc_access_map[did] = {"access_count": 0, "download_count": 0}
+            if etype == "DOCUMENT_ACCESS":
+                doc_access_map[did]["access_count"] = cnt
+            elif etype == "DOCUMENT_DOWNLOAD":
+                doc_access_map[did]["download_count"] = cnt
+
+    items = []
+    for r in recipients:
+        doc_info = doc_access_map.get(r.document_id, {}) if r.document_id else {}
+        items.append({
+            "id": r.id,
+            "job_id": r.job_id,
+            "name": r.normalized_name or r.raw_name or r.normalized_email or r.raw_email or "Unknown",
+            "email": r.normalized_email or r.raw_email or "",
+            "subject": r.personalized_subject or "",
+            "status": r.status,
+            "document_filename": r.document_filename,
+            "document_id": r.document_id,
+            "document_link": r.document_link,
+            "docs_sent": 1 if r.document_filename else 0,
+            # Tracking indicators
+            "email_opened": r.id in pixel_open_map,
+            "email_opened_at": pixel_open_map.get(r.id),
+            "doc_opened": doc_info.get("access_count", 0) > 0,
+            "doc_downloaded": doc_info.get("download_count", 0) > 0,
+            "doc_access_count": doc_info.get("access_count", 0),
+            "doc_download_count": doc_info.get("download_count", 0),
+            # Timestamps
+            "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
+            "accepted_at": r.accepted_at.isoformat() if r.accepted_at else None,
+            "delivered_at": r.delivered_at.isoformat() if r.delivered_at else None,
+            "bounced_at": r.bounced_at.isoformat() if r.bounced_at else None,
+            "failed_at": r.failed_at.isoformat() if r.failed_at else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        })
+
+    # Aggregate stats across ALL matching records (not just this page)
+    all_stats = (
+        db.query(MessagingRecipient)
+        .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
+        .filter(MessagingJob.channel == "email")
+        .filter(MessagingRecipient.is_valid_for_channel == True)
+        .filter(MessagingRecipient.status != "skipped")
+    )
+    status_counts: dict = {}
+    for row in all_stats.with_entities(MessagingRecipient.status, func.count(MessagingRecipient.id)).group_by(MessagingRecipient.status).all():
+        status_counts[row[0]] = row[1]
+
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": items,
+        "stats": {
+            "total": sum(status_counts.values()),
+            "delivered": status_counts.get("delivered", 0),
+            "sent": status_counts.get("sent", 0) + status_counts.get("accepted", 0),
+            "failed": status_counts.get("failed", 0),
+            "bounced": status_counts.get("bounced", 0),
+            "pending": status_counts.get("pending", 0),
+        }
+    }
+
+
+@router.get("/batch-email-activity/{recipient_id}/history")
+def get_recipient_email_history(recipient_id: str, db: Session = Depends(get_db)):
+    """
+    Advanced recipient history: full email + document interaction timeline.
+    Returns delivery events, pixel opens, and document access/download events from audit_logs.
+    """
+    r = db.query(MessagingRecipient).filter(MessagingRecipient.id == recipient_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Recipient not found.")
+
+    # Load the parent job for context
+    job = db.query(MessagingJob).filter(MessagingJob.id == r.job_id).first()
+
+    # Delivery events ordered chronologically
+    events = (
+        db.query(EmailDeliveryEvent)
+        .filter(EmailDeliveryEvent.recipient_id == r.id)
+        .order_by(EmailDeliveryEvent.event_timestamp.asc())
+        .all()
+    )
+
+    # Separate pixel open events from delivery events
+    pixel_events = [e for e in events if e.event_type == "email_opened"]
+    delivery_events = [e for e in events if e.event_type != "email_opened"]
+
+    # Document access/download events from audit_logs
+    doc_events = []
+    doc_access_count = 0
+    doc_download_count = 0
+    if r.document_id:
+        doc_audit = (
+            db.query(AuditLog)
+            .filter(AuditLog.document_id == r.document_id)
+            .filter(AuditLog.event_type.in_(["DOCUMENT_ACCESS", "DOCUMENT_DOWNLOAD"]))
+            .order_by(AuditLog.timestamp.asc())
+            .all()
+        )
+        for a in doc_audit:
+            if a.event_type == "DOCUMENT_ACCESS":
+                doc_access_count += 1
+            elif a.event_type == "DOCUMENT_DOWNLOAD":
+                doc_download_count += 1
+            doc_events.append({
+                "event_type": a.event_type,
+                "timestamp": a.timestamp.isoformat() if a.timestamp else None,
+                "ip_address": a.ip_address,
+                "details": a.details,
+            })
+
+    return {
+        "recipient_id": r.id,
+        "job_id": r.job_id,
+        "campaign_title": job.title if job else "Unknown Campaign",
+        "name": r.normalized_name or r.raw_name or r.normalized_email or r.raw_email or "Unknown",
+        "email": r.normalized_email or r.raw_email or "",
+        "subject": r.personalized_subject or "",
+        "status": r.status,
+        "error_message": r.error_message,
+        "provider_message_id": r.provider_message_id,
+        # Document
+        "document_id": r.document_id,
+        "document_filename": r.document_filename,
+        "document_link": r.document_link,
+        # Tracking flags
+        "email_opened": len(pixel_events) > 0,
+        "email_opened_count": len(pixel_events),
+        "email_opened_at": pixel_events[0].event_timestamp.isoformat() if pixel_events else None,
+        "doc_opened": doc_access_count > 0,
+        "doc_access_count": doc_access_count,
+        "doc_downloaded": doc_download_count > 0,
+        "doc_download_count": doc_download_count,
+        # Timestamps
+        "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
+        "accepted_at": r.accepted_at.isoformat() if r.accepted_at else None,
+        "delivered_at": r.delivered_at.isoformat() if r.delivered_at else None,
+        "bounced_at": r.bounced_at.isoformat() if r.bounced_at else None,
+        "failed_at": r.failed_at.isoformat() if r.failed_at else None,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        # Full event lists
+        "delivery_events": [
+            {
+                "id": e.id,
+                "event_type": e.event_type,
+                "event_timestamp": e.event_timestamp.isoformat() if e.event_timestamp else None,
+                "provider_message_id": e.provider_message_id,
+                "details": e.details,
+            }
+            for e in delivery_events
+        ],
+        "pixel_events": [
+            {
+                "event_timestamp": e.event_timestamp.isoformat() if e.event_timestamp else None,
+            }
+            for e in pixel_events
+        ],
+        "document_events": doc_events,
+    }
+
+
+@router.get("/pixel/{recipient_id}.gif")
+async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depends(get_db)):
+    """
+    1x1 transparent GIF tracking pixel for email open detection.
+    Records an 'email_opened' event in email_delivery_events with exact timestamp,
+    client IP, user-agent, recipient and campaign association.
+    IMPORTANT: Pixel firing is recorded only when the pixel actually loads.
+    Unloaded pixels (e.g. privacy shields or blocked images) remain Not Opened.
+    """
+    from fastapi.responses import Response as FastAPIResponse
+    r = db.query(MessagingRecipient).filter(MessagingRecipient.id == recipient_id).first()
+    if r:
+        # Prevent duplicate events from creating duplicate records
+        already = db.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == recipient_id,
+            EmailDeliveryEvent.event_type == "email_opened"
+        ).first()
+        if not already:
+            client_ip = request.client.host if request.client else None
+            # Check forwarded header if behind reverse proxy
+            forwarded = request.headers.get("x-forwarded-for")
+            if forwarded:
+                client_ip = forwarded.split(",")[0].strip()
+            user_agent = request.headers.get("user-agent", "")
+
+            evt = EmailDeliveryEvent(
+                recipient_id=recipient_id,
+                job_id=r.job_id,
+                event_type="email_opened",
+                event_timestamp=utc_now(),
+                provider_message_id=r.provider_message_id,
+                details=json.dumps({
+                    "email": r.normalized_email or r.raw_email or "",
+                    "campaign_id": r.job_id,
+                    "client_ip": client_ip,
+                    "user_agent": user_agent,
+                    "note": "Tracking pixel loaded by email client."
+                })
+            )
+            db.add(evt)
+            db.commit()
+
+    # Minimal 1x1 transparent GIF bytes
+    gif_bytes = (
+        b'GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00'
+        b'!\xf9\x04\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01'
+        b'\x00\x00\x02\x02D\x01\x00;'
+    )
+    return FastAPIResponse(
+        content=gif_bytes,
+        media_type="image/gif",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+    )
+
+
+# --- 10. Provider Readiness Status ---
 
 @router.get("/providers/status")
 def get_providers_status():

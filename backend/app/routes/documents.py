@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
+from backend.app.config import settings
 from backend.app.models import Document, AccessToken, AuditLog, PDFJob, DetectedCase
 from backend.app.schemas import (
     DocumentResponse, OriginalDocumentResponse, AccessTokenResponse, RevokeTokenRequest,
@@ -197,19 +198,20 @@ def view_original_document(
 ):
     """
     Stream the original uploaded PDF document inline in the browser.
+    Supports S3-backed objects and local storage.
     """
     job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Original document not found.")
+
+    if not storage.file_exists(job.storage_path):
+        raise HTTPException(status_code=404, detail="Original document file not found in storage.")
 
     try:
         file_path = storage.get_file_path(job.storage_path)
     except Exception as e:
         logger.error(f"Failed to resolve path for job {job_id}: {e}")
         raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
-
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Original document file not found on disk.")
 
     record_audit_event(
         db,
@@ -238,19 +240,14 @@ def download_original_document(
 ):
     """
     Download the original uploaded PDF document as an attachment.
+    Supports direct streaming or temporary S3 pre-signed URL redirection.
     """
     job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Original document not found.")
 
-    try:
-        file_path = storage.get_file_path(job.storage_path)
-    except Exception as e:
-        logger.error(f"Failed to resolve path for job {job_id}: {e}")
-        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
-
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Original document file not found on disk.")
+    if not storage.file_exists(job.storage_path):
+        raise HTTPException(status_code=404, detail="Original document file not found in storage.")
 
     record_audit_event(
         db,
@@ -259,6 +256,23 @@ def download_original_document(
         request=request,
         details={"filename": job.filename, "file_size": job.file_size}
     )
+
+    if request.query_params.get("presigned"):
+        presigned_url = storage.generate_presigned_url(
+            job.storage_path,
+            filename=job.filename,
+            expires_in=settings.S3_PRESIGNED_EXPIRY_SECONDS,
+            inline=False
+        )
+        if presigned_url:
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(url=presigned_url, status_code=307)
+
+    try:
+        file_path = storage.get_file_path(job.storage_path)
+    except Exception as e:
+        logger.error(f"Failed to resolve path for job {job_id}: {e}")
+        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
 
     return FileResponse(
         path=str(file_path),

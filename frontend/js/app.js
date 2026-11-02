@@ -110,10 +110,13 @@ function switchTab(tab) {
   if (tEl) tEl.textContent = meta.title;
   if (sEl) sEl.textContent = meta.subtitle;
 
+  stopJobsEmailPolling();
+
   if (tab === 'vault') {
     loadVaultDocuments();
   } else if (tab === 'jobs') {
     loadJobsHistory();
+    startJobsEmailPolling();
   } else if (tab === 'audit') {
     loadAuditTrail();
   } else if (tab === 'messaging') {
@@ -1366,41 +1369,536 @@ async function revokeDocLink(docId) {
 // Batch Jobs Tab
 // ==========================================================================
 
+// ==========================================================================
+// Email Intelligence Centre — Advanced Tracking Dashboard (Tab 3)
+// ==========================================================================
+let jobsEmailAllRecords = [];
+let jobsEmailCollapsedGroups = {};
+let jobsEmailPollingTimer = null;
+let activeRecipientHistoryId = null;
+
 async function loadJobsHistory() {
-  const container = document.getElementById('jobsTableBody');
-  if (!container) return;
-  container.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px;">Loading job history...</td></tr>';
+  const container = document.getElementById('jobsEmailGroupsContainer');
+  if (container && (!jobsEmailAllRecords || jobsEmailAllRecords.length === 0)) {
+    container.innerHTML = `<div class="eit-loading">Loading email intelligence data...</div>`;
+  }
+  _eitSetStats(null);
 
   try {
-    const res = await fetch('/api/pdf-jobs');
-    const jobs = await res.json();
-    if (!jobs.length) {
-      container.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:#94A3B8;">No processing jobs recorded yet.</td></tr>';
-      return;
-    }
-
-    container.innerHTML = '';
-    jobs.forEach(j => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><strong>${escapeHtml(j.filename)}</strong></td>
-        <td>${j.total_pages} pages (${formatBytes(j.file_size)})</td>
-        <td><span class="badge badge-info">${j.status}</span></td>
-        <td>${j.cases_count || 0} cases</td>
-        <td>${new Date(j.created_at).toLocaleString()}</td>
-        <td>
-          <button class="btn btn-secondary btn-sm" onclick="resumeJob('${j.id}')">
-            View / Resume
-          </button>
-        </td>
-      `;
-      container.appendChild(tr);
-    });
-  } catch (e) {
-    container.innerHTML = `<tr><td colspan="6" style="color:red;">Error: ${e.message}</td></tr>`;
+    const res = await fetch('/api/messaging/batch-email-activity?page_size=500');
+    if (!res.ok) throw new Error(`Server error: HTTP ${res.status}`);
+    const data = await res.json();
+    jobsEmailAllRecords = Array.isArray(data.items) ? data.items : [];
+    _eitSetStats(data.stats || null, jobsEmailAllRecords);
+    filterJobsEmail();
+  } catch (err) {
+    if (container) container.innerHTML = `<div class="vault-empty-state" style="color:var(--danger-text);">
+      <strong>Failed to load email activity</strong><br>
+      <span style="font-size:12px;">${escapeHtml(err.message)}</span>
+    </div>`;
+    _eitSetStats(null);
   }
 }
 
+function startJobsEmailPolling() {
+  stopJobsEmailPolling();
+  // Lightweight real-time update polling every 4 seconds when user is on Batch Processing Jobs tab
+  jobsEmailPollingTimer = setInterval(async () => {
+    if (state.currentTab !== 'jobs') {
+      stopJobsEmailPolling();
+      return;
+    }
+    await refreshJobsEmailSilently();
+  }, 4000);
+}
+
+function stopJobsEmailPolling() {
+  if (jobsEmailPollingTimer) {
+    clearInterval(jobsEmailPollingTimer);
+    jobsEmailPollingTimer = null;
+  }
+}
+
+async function refreshJobsEmailSilently() {
+  if (state.currentTab !== 'jobs') return;
+  try {
+    const res = await fetch('/api/messaging/batch-email-activity?page_size=500');
+    if (!res.ok) return;
+    const data = await res.json();
+    const newRecords = Array.isArray(data.items) ? data.items : [];
+
+    // Signature comparison to detect any change in open status, opening timestamp, or delivery status
+    const oldSig = jobsEmailAllRecords.map(r => `${r.id}:${r.status}:${r.email_opened}:${r.email_opened_at}`).join('|');
+    const newSig = newRecords.map(r => `${r.id}:${r.status}:${r.email_opened}:${r.email_opened_at}`).join('|');
+
+    jobsEmailAllRecords = newRecords;
+    _eitSetStats(data.stats || null, jobsEmailAllRecords);
+
+    if (oldSig !== newSig) {
+      filterJobsEmail();
+      // If modal is open for an active recipient, refresh modal content smoothly
+      const modal = document.getElementById('recipientHistoryModal');
+      if (modal && modal.classList.contains('open') && activeRecipientHistoryId) {
+        openRecipientHistory(activeRecipientHistoryId, true);
+      }
+    }
+  } catch (e) {
+    // Silent fail for polling to prevent disruption
+  }
+}
+
+function _eitSetStats(stats, records) {
+  const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val !== undefined ? val : '—'; };
+  if (!stats && !records) {
+    ['eitStatTotal','eitStatDelivered','eitStatSent','eitStatFailed','eitStatPending'].forEach(id => setEl(id, '—'));
+    return;
+  }
+  if (stats) {
+    setEl('eitStatTotal', (stats.total || 0).toLocaleString());
+    setEl('eitStatDelivered', (stats.delivered || 0).toLocaleString());
+    setEl('eitStatSent', (stats.sent || 0).toLocaleString());
+    setEl('eitStatFailed', ((stats.failed || 0) + (stats.bounced || 0)).toLocaleString());
+    setEl('eitStatPending', (stats.pending || 0).toLocaleString());
+  } else if (records) {
+    setEl('eitStatTotal', records.length.toLocaleString());
+    setEl('eitStatDelivered', records.filter(r => r.status === 'delivered').length.toLocaleString());
+    setEl('eitStatSent', records.filter(r => r.status === 'sent' || r.status === 'accepted').length.toLocaleString());
+    setEl('eitStatFailed', records.filter(r => r.status === 'failed' || r.status === 'bounced').length.toLocaleString());
+    setEl('eitStatPending', records.filter(r => r.status === 'pending').length.toLocaleString());
+  }
+}
+
+function filterJobsEmail() {
+  const search = (document.getElementById('jobsEmailSearch')?.value || '').trim().toLowerCase();
+  const status = document.getElementById('jobsStatusFilter')?.value || 'all';
+  let filtered = jobsEmailAllRecords;
+  if (search) {
+    filtered = filtered.filter(r =>
+      (r.name || '').toLowerCase().includes(search) ||
+      (r.email || '').toLowerCase().includes(search) ||
+      (r.subject || '').toLowerCase().includes(search)
+    );
+  }
+  if (status !== 'all') {
+    filtered = filtered.filter(r => r.status === status);
+  }
+  renderJobsEmailGroups(filtered);
+}
+
+function renderJobsEmailGroups(records) {
+  const container = document.getElementById('jobsEmailGroupsContainer');
+  if (!container) return;
+
+  if (!records.length) {
+    container.innerHTML = `<div class="vault-empty-state">
+      <div style="font-size:32px;margin-bottom:10px;">📭</div>
+      <div style="font-weight:600;font-size:14px;color:var(--navy-darkest);margin-bottom:4px;">No Email Records Found</div>
+      <div style="font-size:12.5px;color:var(--text-secondary);">Send bulk emails via the Bulk Messaging tab to populate this dashboard.</div>
+    </div>`;
+    return;
+  }
+
+  // Group by local date
+  const groupsMap = new Map();
+  records.forEach(r => {
+    const ts = r.submitted_at || r.accepted_at || r.created_at;
+    const info = formatLocalDateTime(ts);
+    if (!groupsMap.has(info.dateKey)) {
+      groupsMap.set(info.dateKey, { dateKey: info.dateKey, dateLong: info.dateLong, items: [] });
+    }
+    groupsMap.get(info.dateKey).items.push({ r, info });
+  });
+
+  const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  sortedGroups.forEach(grp => grp.items.sort((a, b) => b.info.timestamp - a.info.timestamp));
+
+  let html = '';
+  sortedGroups.forEach(grp => {
+    const isCollapsed = Boolean(jobsEmailCollapsedGroups[grp.dateKey]);
+
+    // Mini stats for this date group
+    const groupDelivered  = grp.items.filter(({r}) => r.status === 'delivered').length;
+    const groupFailed     = grp.items.filter(({r}) => r.status === 'failed' || r.status === 'bounced').length;
+    const groupEmailOpen  = grp.items.filter(({r}) => r.email_opened).length;
+    const groupDocOpen    = grp.items.filter(({r}) => r.doc_opened).length;
+    const groupDocDl      = grp.items.filter(({r}) => r.doc_downloaded).length;
+
+    html += `
+      <div class="vault-date-group">
+        <div class="vault-date-header" onclick="toggleJobsGroup('${grp.dateKey}')">
+          <div class="vault-date-header-left">
+            <span class="vault-chevron${isCollapsed ? ' collapsed' : ''}" id="jobsChevron_${grp.dateKey}">&#9660;</span>
+            <span class="vault-date-title">&#128197; ${escapeHtml(grp.dateLong)}</span>
+            <span class="badge vault-group-badge">${grp.items.length} ${grp.items.length === 1 ? 'email' : 'emails'}</span>
+          </div>
+          <div class="vault-date-header-right eit-group-mini-stats">
+            ${groupDelivered ? `<span class="eit-mini-stat eit-ms-delivered">&#10003; ${groupDelivered} delivered</span>` : ''}
+            ${groupFailed    ? `<span class="eit-mini-stat eit-ms-failed">&#10005; ${groupFailed} failed</span>` : ''}
+            ${groupEmailOpen ? `<span class="eit-mini-stat eit-ms-open">&#128065; ${groupEmailOpen} opened</span>` : ''}
+            ${groupDocOpen   ? `<span class="eit-mini-stat eit-ms-doc">&#128206; ${groupDocOpen} doc viewed</span>` : ''}
+            ${groupDocDl     ? `<span class="eit-mini-stat eit-ms-dl">&#8615; ${groupDocDl} downloaded</span>` : ''}
+            <span class="vault-toggle-hint">${isCollapsed ? 'Expand' : 'Collapse'}</span>
+          </div>
+        </div>
+        <div class="vault-date-body${isCollapsed ? ' collapsed' : ''}" id="jobsBody_${grp.dateKey}">
+          <table class="legal-table eit-table">
+            <thead><tr>
+              <th class="eit-th-name">Recipient</th>
+              <th class="eit-th-subject">Subject</th>
+              <th class="eit-th-docs">Docs</th>
+              <th class="eit-th-sent">Sent Date &amp; Time</th>
+              <th class="eit-th-status">Delivery</th>
+              <th class="eit-th-track">Email Open</th>
+              <th class="eit-th-track">Doc Open</th>
+              <th class="eit-th-track">Doc Download</th>
+              <th class="eit-th-action">Action</th>
+            </tr></thead>
+            <tbody>
+              ${grp.items.map(({ r }) => {
+                const sentInfo = formatLocalDateTime(r.submitted_at || r.accepted_at || r.created_at);
+                return `<tr class="eit-row">
+                  <td>
+                    <div class="eit-recipient-name">${escapeHtml(r.name || '—')}</div>
+                    <div class="eit-recipient-email">${escapeHtml(r.email || '—')}</div>
+                  </td>
+                  <td class="eit-subject-cell">${escapeHtml(r.subject || '—')}</td>
+                  <td class="eit-docs-cell"><strong>${r.docs_sent || (r.document_filename ? 1 : 0)}</strong></td>
+                  <td>
+                    <div class="eit-date-primary">${sentInfo.dateStr}</div>
+                    <div class="vault-time-exact">${sentInfo.timeStr}</div>
+                  </td>
+                  <td>${getEmailStatusBadge(r.status)}</td>
+                  <td class="eit-indicator-cell">${_renderEmailOpenCell(r)}</td>
+                  <td class="eit-indicator-cell">${_eitTrackIndicator(r.doc_opened, r.doc_access_count ? `Opened ${r.doc_access_count}×` : 'Opened', 'Not opened')}</td>
+                  <td class="eit-indicator-cell">${_eitTrackIndicator(r.doc_downloaded, r.doc_download_count ? `Downloaded ${r.doc_download_count}×` : 'Downloaded', 'Not downloaded')}</td>
+                  <td class="eit-action-cell">
+                    <button type="button" class="btn btn-secondary btn-sm eit-view-btn"
+                      onclick="openRecipientHistory('${r.id}')">View History</button>
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  });
+  container.innerHTML = html;
+}
+
+function _renderEmailOpenCell(r) {
+  if (r.email_opened) {
+    const openInfo = formatLocalDateTime(r.email_opened_at);
+    return `
+      <div>
+        <span class="eit-ind-pill eit-pill-yes" title="Email opened at ${openInfo.fullStr}">
+          <span style="font-weight:700;">✓ Opened</span>
+        </span>
+        <div class="vault-time-exact" style="font-size:11px;margin-top:2px;color:#047857;font-weight:600;">
+          ${openInfo.timeStr} <span style="font-size:10px;color:var(--text-secondary);font-weight:normal;">(${openInfo.dateStr})</span>
+        </div>
+      </div>`;
+  }
+  return `
+    <div>
+      <span class="eit-ind-pill eit-pill-no" title="Tracking pixel not loaded — email unopened or remote images blocked">
+        — Not Opened
+      </span>
+      <div style="font-size:10px;color:var(--text-muted);margin-top:2px;">
+        Unopened / Protected
+      </div>
+    </div>`;
+}
+
+function _eitTrackIndicator(isTrue, yesLabel, noLabel) {
+  if (isTrue) {
+    return `<span class="eit-ind-pill eit-pill-yes" title="${escapeHtml(yesLabel)}">&#10003; ${escapeHtml(yesLabel)}</span>`;
+  }
+  return `<span class="eit-ind-pill eit-pill-no" title="${escapeHtml(noLabel)}">&#8212; ${escapeHtml(noLabel)}</span>`;
+}
+
+function getEmailStatusBadge(status) {
+  const map = {
+    'delivered': '<span class="badge badge-delivered">Delivered</span>',
+    'accepted':  '<span class="badge badge-confident">Sent</span>',
+    'sent':      '<span class="badge badge-confident">Sent</span>',
+    'failed':    '<span class="badge badge-danger">Failed</span>',
+    'pending':   '<span class="badge badge-warning">Pending</span>',
+    'bounced':   '<span class="badge badge-bounced">Bounced</span>',
+    'skipped':   '<span class="badge badge-secondary">Skipped</span>',
+  };
+  return map[status] || `<span class="badge badge-secondary">${escapeHtml(status || '—')}</span>`;
+}
+
+function toggleJobsGroup(dateKey) {
+  jobsEmailCollapsedGroups[dateKey] = !jobsEmailCollapsedGroups[dateKey];
+  const chevron = document.getElementById(`jobsChevron_${dateKey}`);
+  const body    = document.getElementById(`jobsBody_${dateKey}`);
+  if (chevron) chevron.classList.toggle('collapsed', jobsEmailCollapsedGroups[dateKey]);
+  if (body)    body.classList.toggle('collapsed',    jobsEmailCollapsedGroups[dateKey]);
+}
+
+// --------------------------------------------------------------------------
+// Advanced Recipient History Modal
+// --------------------------------------------------------------------------
+async function openRecipientHistory(recipientId, isSilent = false) {
+  activeRecipientHistoryId = recipientId;
+  const modal  = document.getElementById('recipientHistoryModal');
+  const nameEl = document.getElementById('modalRecipientName');
+  const emailEl= document.getElementById('modalRecipientEmail');
+  const avatarEl = document.getElementById('modalRecipientAvatar');
+  const bodyEl = document.getElementById('modalRecipientBody');
+  if (!modal) return;
+
+  modal.classList.add('open');
+  if (!isSilent) {
+    if (nameEl)  nameEl.textContent  = 'Loading...';
+    if (emailEl) emailEl.textContent = '';
+    if (avatarEl) avatarEl.textContent = '?';
+    if (bodyEl) bodyEl.innerHTML = '<div class="eit-loading" style="padding:48px;">Loading recipient history...</div>';
+  }
+
+  try {
+    const res = await fetch(`/api/messaging/batch-email-activity/${recipientId}/history`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+
+    const displayName = d.name || 'Unknown';
+    if (nameEl)   nameEl.textContent  = displayName;
+    if (emailEl)  emailEl.textContent = d.email || '';
+    if (avatarEl) avatarEl.textContent = (displayName[0] || '?').toUpperCase();
+
+    // --- Summary strip ---
+    const sentInfo = formatLocalDateTime(d.submitted_at || d.accepted_at || d.created_at);
+    const summaryHtml = `
+      <div class="eit-summary-strip">
+        <div class="eit-summary-item">
+          <div class="eit-summary-label">Campaign</div>
+          <div class="eit-summary-val">${escapeHtml(d.campaign_title || 'Bulk Dispatch')}</div>
+        </div>
+        <div class="eit-summary-item">
+          <div class="eit-summary-label">Subject</div>
+          <div class="eit-summary-val">${escapeHtml(d.subject || '—')}</div>
+        </div>
+        <div class="eit-summary-item">
+          <div class="eit-summary-label">Final Status</div>
+          <div class="eit-summary-val">${getEmailStatusBadge(d.status)}</div>
+        </div>
+        <div class="eit-summary-item">
+          <div class="eit-summary-label">Sent At</div>
+          <div class="eit-summary-val">${sentInfo.fullStr}</div>
+        </div>
+        ${d.delivered_at ? `<div class="eit-summary-item">
+          <div class="eit-summary-label">Delivered At</div>
+          <div class="eit-summary-val" style="color:#047857;font-weight:700;">${formatLocalDateTime(d.delivered_at).fullStr}</div>
+        </div>` : ''}
+        ${d.failed_at ? `<div class="eit-summary-item">
+          <div class="eit-summary-label">Failed At</div>
+          <div class="eit-summary-val" style="color:#DC2626;font-weight:700;">${formatLocalDateTime(d.failed_at).fullStr}</div>
+        </div>` : ''}
+        ${d.bounced_at ? `<div class="eit-summary-item">
+          <div class="eit-summary-label">Bounced At</div>
+          <div class="eit-summary-val" style="color:#B45309;font-weight:700;">${formatLocalDateTime(d.bounced_at).fullStr}</div>
+        </div>` : ''}
+        ${d.error_message ? `<div class="eit-summary-item" style="grid-column:1/-1;">
+          <div class="eit-summary-label">Error</div>
+          <div class="eit-summary-val" style="color:#DC2626;">${escapeHtml(d.error_message)}</div>
+        </div>` : ''}
+      </div>`;
+
+    // --- Tracking status panel ---
+    const emailOpenedHtml = d.email_opened
+      ? `<div class="eit-track-pill eit-tpill-yes">
+           <div class="eit-tpill-icon">&#128065;</div>
+           <div>
+             <div class="eit-tpill-title" style="color: #047857;">Email Status: Opened</div>
+             <div class="eit-tpill-sub"><strong>Opened at:</strong> ${formatLocalDateTime(d.email_opened_at).fullStr}</div>
+             <div class="eit-tpill-warn">Pixel loaded by recipient's email client (${d.email_opened_count}×)</div>
+           </div>
+         </div>`
+      : `<div class="eit-track-pill eit-tpill-no">
+           <div class="eit-tpill-icon">&#128065;</div>
+           <div>
+             <div class="eit-tpill-title" style="color: var(--text-secondary);">Email Status: Not Opened</div>
+             <div class="eit-tpill-sub">No tracking pixel load recorded</div>
+             <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 4px;">Recipient hasn't opened email or email client blocks remote images.</div>
+           </div>
+         </div>`;
+
+    const docOpenedHtml = d.doc_opened
+      ? `<div class="eit-track-pill eit-tpill-doc">
+           <div class="eit-tpill-icon">&#128206;</div>
+           <div>
+             <div class="eit-tpill-title">Document Opened</div>
+             <div class="eit-tpill-sub">${d.doc_access_count}× access recorded via secure link</div>
+           </div>
+         </div>`
+      : `<div class="eit-track-pill eit-tpill-no">
+           <div class="eit-tpill-icon">&#128206;</div>
+           <div>
+             <div class="eit-tpill-title">Document Not Opened</div>
+             <div class="eit-tpill-sub">No access recorded via secure link</div>
+           </div>
+         </div>`;
+
+    const docDownloadedHtml = d.doc_downloaded
+      ? `<div class="eit-track-pill eit-tpill-dl">
+           <div class="eit-tpill-icon">&#8615;</div>
+           <div>
+             <div class="eit-tpill-title">Document Downloaded</div>
+             <div class="eit-tpill-sub">${d.doc_download_count}× download recorded</div>
+           </div>
+         </div>`
+      : `<div class="eit-track-pill eit-tpill-no">
+           <div class="eit-tpill-icon">&#8615;</div>
+           <div>
+             <div class="eit-tpill-title">Document Not Downloaded</div>
+             <div class="eit-tpill-sub">No download recorded</div>
+           </div>
+         </div>`;
+
+    const trackingPanelHtml = `
+      <div class="eit-section-heading">&#128202; Tracking Status</div>
+      <div class="eit-track-grid">
+        ${emailOpenedHtml}${docOpenedHtml}${docDownloadedHtml}
+      </div>`;
+
+    // --- Document section ---
+    let docSectionHtml = '';
+    if (d.document_filename) {
+      docSectionHtml = `
+        <div class="eit-section-heading">&#128206; Attached Document</div>
+        <div class="eit-doc-panel">
+          <div class="eit-doc-info">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--primary-burgundy)" stroke-width="1.5">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="16" y1="13" x2="8" y2="13"></line>
+              <line x1="16" y1="17" x2="8" y2="17"></line>
+            </svg>
+            <div>
+              <div class="eit-doc-name">${escapeHtml(d.document_filename)}</div>
+              <div class="eit-doc-sub">Delivered as MIME attachment + secure token link</div>
+            </div>
+          </div>
+          ${d.document_link ? `<a href="${escapeHtml(d.document_link)}" target="_blank" class="btn btn-primary btn-sm">Open Secure Link</a>` : ''}
+        </div>`;
+
+      // Document event detail table
+      if ((d.document_events || []).length > 0) {
+        const docEvRows = d.document_events.map(e => {
+          const ts = formatLocalDateTime(e.timestamp);
+          const isAccess = e.event_type === 'DOCUMENT_ACCESS';
+          return `<tr>
+            <td>${isAccess
+              ? '<span class="badge badge-info">DOC ACCESS</span>'
+              : '<span class="badge badge-confident">DOC DOWNLOAD</span>'}</td>
+            <td>${ts.dateStr}</td>
+            <td class="vault-time-exact">${ts.timeStr}</td>
+            <td style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(e.ip_address || '—')}</td>
+          </tr>`;
+        }).join('');
+        docSectionHtml += `
+          <table class="legal-table eit-event-table" style="margin-top:10px;">
+            <thead><tr>
+              <th>Event</th><th>Date</th><th>Time</th><th>IP Address</th>
+            </tr></thead>
+            <tbody>${docEvRows}</tbody>
+          </table>`;
+      }
+    }
+
+    // --- Chronological delivery event timeline ---
+    const allDeliveryEvents = d.delivery_events || [];
+    const pixelEvents       = d.pixel_events || [];
+
+    // Build unified chronological timeline
+    const timelineEvents = [];
+    allDeliveryEvents.forEach(e => {
+      timelineEvents.push({ ts: e.event_timestamp, type: e.event_type, detail: e.details, providerId: e.provider_message_id, source: 'delivery' });
+    });
+    pixelEvents.forEach(e => {
+      timelineEvents.push({ ts: e.event_timestamp, type: 'email_opened', detail: null, providerId: null, source: 'pixel' });
+    });
+    (d.document_events || []).forEach(e => {
+      timelineEvents.push({ ts: e.timestamp, type: e.event_type, detail: e.details, providerId: null, source: 'doc' });
+    });
+    timelineEvents.sort((a, b) => {
+      const ta = a.ts ? new Date(a.ts).getTime() : 0;
+      const tb = b.ts ? new Date(b.ts).getTime() : 0;
+      return ta - tb;
+    });
+
+    const typeConfig = {
+      'sent':              { dot: 'sent',      label: 'Sent', icon: '&#8679;' },
+      'accepted':          { dot: 'sent',      label: 'Accepted by Provider', icon: '&#10003;' },
+      'delivered':         { dot: 'delivered', label: 'Delivered', icon: '&#9745;' },
+      'failed':            { dot: 'failed',    label: 'Failed', icon: '&#10005;' },
+      'bounced':           { dot: 'bounced',   label: 'Bounced', icon: '&#8635;' },
+      'email_opened':      { dot: 'opened',    label: 'Email Opened (Pixel Loaded)', icon: '&#128065;' },
+      'DOCUMENT_ACCESS':   { dot: 'doc',       label: 'Document Opened', icon: '&#128206;' },
+      'DOCUMENT_DOWNLOAD': { dot: 'download',  label: 'Document Downloaded', icon: '&#8615;' },
+    };
+
+    let timelineHtml = '';
+    if (timelineEvents.length) {
+      timelineHtml = `<div class="tracking-timeline">` + timelineEvents.map(ev => {
+        const cfg = typeConfig[ev.type] || { dot: 'pending', label: ev.type || 'Event', icon: '&#9679;' };
+        const ts = formatLocalDateTime(ev.ts);
+        let detailStr = '';
+        if (ev.detail) {
+          try {
+            const det = JSON.parse(ev.detail);
+            detailStr = det.error || det.reason || det.note || '';
+          } catch { detailStr = String(ev.detail); }
+        }
+        const isPixel = ev.source === 'pixel';
+        return `<div class="tracking-timeline-item">
+          <div class="tracking-timeline-dot ${cfg.dot}"></div>
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12.5px;font-weight:700;color:var(--navy-darkest);">${cfg.icon} ${cfg.label}</span>
+              <span style="font-size:11.5px;color:var(--text-secondary);">${ts.dateStr}, ${ts.timeStr}</span>
+            </div>
+            ${isPixel ? '<div class="eit-pixel-warning">Tracking pixel loaded by recipient client — exact opening recorded</div>' : ''}
+            ${detailStr ? `<div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(detailStr)}</div>` : ''}
+            ${ev.providerId ? `<div style="font-size:10.5px;font-family:var(--font-mono);color:#94A3B8;margin-top:1px;">Provider ID: ${escapeHtml(ev.providerId)}</div>` : ''}
+          </div>
+        </div>`;
+      }).join('') + '</div>';
+    } else {
+      timelineHtml = '<div style="color:var(--text-secondary);font-size:12.5px;padding:10px 0;">No events recorded yet for this recipient.</div>';
+    }
+
+    const timelineSectionHtml = `
+      <div class="eit-section-heading">&#128337; Complete Event Timeline</div>
+      ${timelineHtml}`;
+
+    bodyEl.innerHTML = summaryHtml + trackingPanelHtml + docSectionHtml + timelineSectionHtml;
+
+  } catch (err) {
+    if (bodyEl) bodyEl.innerHTML = `<div style="color:var(--danger-text);padding:20px;text-align:center;">
+      <strong>Error loading history</strong><br><span style="font-size:12px;">${escapeHtml(err.message)}</span>
+    </div>`;
+  }
+}
+
+function closeRecipientModal() {
+  activeRecipientHistoryId = null;
+  const modal = document.getElementById('recipientHistoryModal');
+  if (modal) modal.classList.remove('open');
+}
+
+// Modal backdrop close
+document.addEventListener('DOMContentLoaded', () => {
+  const modal = document.getElementById('recipientHistoryModal');
+  if (modal) {
+    modal.addEventListener('click', e => {
+      if (e.target === modal) closeRecipientModal();
+    });
+  }
+});
+
+// Keep resumeJob() intact — used by PDF Splitter tab resume workflow
 function resumeJob(jobId) {
   state.activeJobId = jobId;
   switchTab('splitter');

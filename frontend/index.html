@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -514,34 +514,119 @@
         </section>
 
         <!-- ================================================================ -->
-        <!-- TAB 3: Batch Jobs History -->
+        <!-- TAB 3: Email Intelligence Centre (Advanced Tracking Dashboard) -->
         <!-- ================================================================ -->
         <section id="tab-jobs" class="tab-content" style="display: none;">
-          <div class="card">
-            <div class="card-header">
-              <h2>Batch Processing Job History</h2>
+
+          <!-- Stats Overview Row -->
+          <div class="eit-stats-row" id="jobsStatsRow">
+            <div class="eit-stat-card">
+              <div class="eit-stat-icon eit-icon-total">&#9993;</div>
+              <div class="eit-stat-body">
+                <div class="eit-stat-value" id="eitStatTotal">—</div>
+                <div class="eit-stat-label">Total Dispatched</div>
+              </div>
             </div>
-            <div class="card-body">
-              <div class="table-responsive">
-                <table class="legal-table">
-                  <thead>
-                    <tr>
-                      <th>Filename</th>
-                      <th>Pages & Size</th>
-                      <th>Status</th>
-                      <th>Cases</th>
-                      <th>Timestamp</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody id="jobsTableBody">
-                    <!-- Populated via API -->
-                  </tbody>
-                </table>
+            <div class="eit-stat-card">
+              <div class="eit-stat-icon eit-icon-delivered">&#10003;</div>
+              <div class="eit-stat-body">
+                <div class="eit-stat-value eit-stat-green" id="eitStatDelivered">—</div>
+                <div class="eit-stat-label">Delivered</div>
+              </div>
+            </div>
+            <div class="eit-stat-card">
+              <div class="eit-stat-icon eit-icon-sent">&#8679;</div>
+              <div class="eit-stat-body">
+                <div class="eit-stat-value eit-stat-blue" id="eitStatSent">—</div>
+                <div class="eit-stat-label">Sent / Accepted</div>
+              </div>
+            </div>
+            <div class="eit-stat-card">
+              <div class="eit-stat-icon eit-icon-failed">&#10005;</div>
+              <div class="eit-stat-body">
+                <div class="eit-stat-value eit-stat-red" id="eitStatFailed">—</div>
+                <div class="eit-stat-label">Failed / Bounced</div>
+              </div>
+            </div>
+            <div class="eit-stat-card">
+              <div class="eit-stat-icon eit-icon-pending">&#9900;</div>
+              <div class="eit-stat-body">
+                <div class="eit-stat-value eit-stat-amber" id="eitStatPending">—</div>
+                <div class="eit-stat-label">Pending</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Main Table Card -->
+          <div class="card" style="margin-top: 0;">
+            <div class="card-header eit-card-header">
+              <div class="eit-header-left">
+                <h2 style="margin: 0; font-size: 17px;">Email Intelligence Centre</h2>
+                <p style="margin: 3px 0 0; font-size: 12.5px; color: var(--text-secondary);">
+                  All email dispatches with real-time delivery, open &amp; document tracking — grouped by date.
+                </p>
+              </div>
+              <div class="eit-header-controls">
+                <input type="text" id="jobsEmailSearch" class="form-input eit-search-input"
+                  placeholder="&#128269; Name, email or subject..." oninput="filterJobsEmail()">
+                <select id="jobsStatusFilter" class="form-select vault-filter-select" onchange="filterJobsEmail()">
+                  <option value="all">All Statuses</option>
+                  <option value="accepted">Accepted</option>
+                  <option value="sent">Sent</option>
+                  <option value="delivered">Delivered</option>
+                  <option value="failed">Failed</option>
+                  <option value="pending">Pending</option>
+                  <option value="bounced">Bounced</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" onclick="loadJobsHistory()" title="Refresh">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                  </svg>
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <!-- Legend bar -->
+            <div class="eit-legend-bar">
+              <span class="eit-legend-item"><span class="eit-indicator eit-ind-yes"></span>Email opened (pixel)</span>
+              <span class="eit-legend-item"><span class="eit-indicator eit-ind-doc-open"></span>Document opened</span>
+              <span class="eit-legend-item"><span class="eit-indicator eit-ind-doc-dl"></span>Document downloaded</span>
+              <span class="eit-legend-item"><span class="eit-indicator eit-ind-no"></span>Not recorded</span>
+              <span class="eit-legend-note">Pixel open ≠ proof of reading. Document access via secure link audit only.</span>
+            </div>
+
+            <div class="card-body" style="padding-top: 0;">
+              <div id="jobsEmailGroupsContainer" class="vault-groups-container">
+                <div style="text-align:center;padding:40px;color:var(--text-secondary);">Loading email intelligence data...</div>
               </div>
             </div>
           </div>
         </section>
+
+        <!-- ================================================================ -->
+        <!-- Recipient History Modal (Advanced Timeline)                     -->
+        <!-- ================================================================ -->
+        <div id="recipientHistoryModal" class="eit-modal-backdrop">
+          <div class="eit-modal-window">
+            <!-- Modal Header -->
+            <div class="eit-modal-header">
+              <div class="eit-modal-header-left">
+                <div class="eit-modal-avatar" id="modalRecipientAvatar">?</div>
+                <div>
+                  <div class="eit-modal-recipient-name" id="modalRecipientName">Loading...</div>
+                  <div class="eit-modal-recipient-email" id="modalRecipientEmail"></div>
+                </div>
+              </div>
+              <button type="button" onclick="closeRecipientModal()" class="eit-modal-close">&#x2715;</button>
+            </div>
+            <!-- Modal Body -->
+            <div id="modalRecipientBody" class="eit-modal-body">
+              <div style="text-align:center;padding:40px;color:var(--text-secondary);">Loading history...</div>
+            </div>
+          </div>
+        </div>
 
         <!-- ================================================================ -->
         <!-- TAB 4: Security Audit Trail -->

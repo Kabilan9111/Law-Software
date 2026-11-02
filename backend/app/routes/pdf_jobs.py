@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, BackgroundTasks, Request, Response
 from fastapi.responses import JSONResponse
@@ -23,9 +24,23 @@ from backend.app.audit import record_audit_event
 router = APIRouter(prefix="/api/pdf-jobs", tags=["PDF Jobs"])
 logger = logging.getLogger("lexflow.jobs")
 
+def _cleanup_temp_processing_file(file_path: Optional[Path]):
+    """Safely removes only temporary working files generated in settings.TEMP_DIR."""
+    if file_path is None:
+        return
+    try:
+        p = Path(file_path).resolve()
+        temp_dir = settings.TEMP_DIR.resolve()
+        if p.is_file() and temp_dir in p.parents:
+            p.unlink(missing_ok=True)
+            logger.debug(f"Cleaned up temporary working file: {p}")
+    except Exception as e:
+        logger.warning(f"Error cleaning up temporary file {file_path}: {e}")
+
 def process_pdf_scan_task(job_id: str, custom_pattern: Optional[str] = None):
     """Background task to extract text, run OCR fallback, and detect case boundaries."""
     db = SessionLocal()
+    temp_source_path: Optional[Path] = None
     try:
         job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
         if not job:
@@ -36,7 +51,10 @@ def process_pdf_scan_task(job_id: str, custom_pattern: Optional[str] = None):
         job.progress_percent = 5
         db.commit()
 
-        source_abs_path = str(storage.get_file_path(job.storage_path))
+        source_file = storage.get_file_path(job.storage_path)
+        if settings.TEMP_DIR.resolve() in source_file.resolve().parents:
+            temp_source_path = source_file
+        source_abs_path = str(source_file)
 
         def update_progress(pct: int, stage: str):
             # Update job progress in database
@@ -97,12 +115,14 @@ def process_pdf_scan_task(job_id: str, custom_pattern: Optional[str] = None):
             job.error_message = f"Failed to process PDF: {str(e)}"
             db.commit()
     finally:
+        _cleanup_temp_processing_file(temp_source_path)
         db.close()
 
 
 def process_pdf_split_task(job_id: str):
     """Background task to split confirmed cases into individual PDFs and generate secure access links."""
     db = SessionLocal()
+    temp_source_path: Optional[Path] = None
     try:
         job = db.query(PDFJob).filter(PDFJob.id == job_id).first()
         if not job:
@@ -123,7 +143,10 @@ def process_pdf_split_task(job_id: str):
             db.commit()
             return
 
-        source_abs_path = str(storage.get_file_path(job.storage_path))
+        source_file = storage.get_file_path(job.storage_path)
+        if settings.TEMP_DIR.resolve() in source_file.resolve().parents:
+            temp_source_path = source_file
+        source_abs_path = str(source_file)
         total_cases = len(cases)
 
         for idx, case in enumerate(cases):
@@ -213,6 +236,7 @@ def process_pdf_split_task(job_id: str):
             job.error_message = f"Failed to split documents: {str(e)}"
             db.commit()
     finally:
+        _cleanup_temp_processing_file(temp_source_path)
         db.close()
 
 

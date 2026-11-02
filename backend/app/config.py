@@ -35,6 +35,15 @@ class Settings:
         for d in [self.STORAGE_BASE_DIR, self.UPLOADS_DIR, self.SPLIT_DIR, self.TEMP_DIR, self.MESSAGING_UPLOADS_DIR]:
             d.mkdir(parents=True, exist_ok=True)
 
+        # AWS S3 Storage Configuration (ap-south-2 Hyderabad)
+        self.AWS_REGION = os.getenv("AWS_REGION", "ap-south-2")
+        self.AWS_S3_BUCKET = os.getenv("AWS_S3_BUCKET", "lexflow-ggs-associates-documents-090369079963-ap-south-2-an")
+        self.AWS_PROFILE = os.getenv("AWS_PROFILE") or None
+        self.AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID") or None
+        self.AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY") or None
+        self.AWS_SESSION_TOKEN = os.getenv("AWS_SESSION_TOKEN") or None
+        self.S3_PRESIGNED_EXPIRY_SECONDS = int(os.getenv("S3_PRESIGNED_EXPIRY_SECONDS", "3600"))
+
         # OCR & Detection
         self.TESSERACT_CMD = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
         self.OCR_THRESHOLD_CHARS = int(os.getenv("OCR_THRESHOLD_CHARS", "50"))
