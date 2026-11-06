@@ -43,6 +43,8 @@ class Settings:
         self.AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY") or None
         self.AWS_SESSION_TOKEN = os.getenv("AWS_SESSION_TOKEN") or None
         self.S3_PRESIGNED_EXPIRY_SECONDS = int(os.getenv("S3_PRESIGNED_EXPIRY_SECONDS", "3600"))
+        quota_env = os.getenv("S3_STORAGE_QUOTA_BYTES")
+        self.S3_STORAGE_QUOTA_BYTES = int(quota_env) if quota_env and quota_env.isdigit() else None
 
         # OCR & Detection
         self.TESSERACT_CMD = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")

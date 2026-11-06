@@ -18,7 +18,18 @@ const state = {
   vaultSubtab: 'original',
   vaultOriginalDocs: [],
   vaultSplitDocs: [],
-  collapsedGroups: { original: {}, split: {} }
+  collapsedGroups: { original: {}, split: {} },
+  s3Storage: {
+    stats: null,
+    currentPrefix: '',
+    continuationToken: null,
+    tokenHistory: [],
+    currentFolders: [],
+    currentFiles: [],
+    rawFiles: [],
+    isTruncated: false,
+    isLoading: false
+  }
 };
 
 // --- DOM Ready Initialization ---
@@ -28,6 +39,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initReviewEvents();
   initMessagingDropzone();
   fetchHealth();
+  initS3StorageWidget();
 });
 
 // --- Toast System ---
@@ -101,6 +113,10 @@ function switchTab(tab) {
     tracking: {
       title: 'Email Tracking & Client Delivery Ledger',
       subtitle: 'Real-time client delivery status, submission timestamps, and provider event timelines.'
+    },
+    storage: {
+      title: 'AWS S3 Storage Monitor & File Explorer',
+      subtitle: 'Real-time bucket storage telemetry, object counts, and secure cloud file navigation.'
     }
   };
 
@@ -123,6 +139,9 @@ function switchTab(tab) {
     loadMessagingData();
   } else if (tab === 'tracking') {
     loadEmailTrackingClients(1);
+  } else if (tab === 'storage') {
+    loadS3StorageStats(false);
+    loadS3Explorer(state.s3Storage.currentPrefix || '');
   }
 }
 
@@ -3483,3 +3502,427 @@ function closeClientTrackingModal() {
     modal.classList.remove('active');
   }
 }
+
+// ==============================================================================
+// AWS S3 Storage Monitor & File Explorer Controller
+// ==============================================================================
+
+function initS3StorageWidget() {
+  const widget = document.getElementById('sidebarStorageWidget');
+  if (widget) {
+    widget.addEventListener('click', () => {
+      switchTab('storage');
+    });
+  }
+  // Load initial stats for sidebar widget
+  loadS3StorageStats(false);
+}
+
+async function loadS3StorageStats(forceRefresh = false) {
+  try {
+    const res = await fetch(`/api/storage/s3/stats?force_refresh=${forceRefresh}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.s3Storage.stats = data;
+    renderS3SidebarWidget(data);
+    renderS3OverviewCards(data);
+  } catch (err) {
+    console.error('Failed to load S3 storage stats:', err);
+    renderS3SidebarWidgetError(err.message);
+  }
+}
+
+function renderS3SidebarWidget(stats) {
+  const pill = document.getElementById('sidebarS3StatusPill');
+  const statusText = document.getElementById('sidebarS3StatusText');
+  const usedText = document.getElementById('sidebarS3UsedText');
+  const quotaText = document.getElementById('sidebarS3QuotaText');
+  const progressFill = document.getElementById('sidebarS3ProgressFill');
+  const objCountText = document.getElementById('sidebarS3ObjectCountText');
+  const badge = document.getElementById('navS3ObjectCountBadge');
+
+  if (stats.status === 'connected') {
+    if (pill) {
+      pill.className = 'storage-status-pill';
+      if (statusText) statusText.textContent = 'Connected';
+    }
+    if (usedText) usedText.textContent = `${stats.total_bytes_formatted} used`;
+
+    if (stats.quota_bytes && stats.quota_bytes > 0) {
+      if (quotaText) quotaText.textContent = `/ ${stats.quota_bytes_formatted}`;
+      if (progressFill) progressFill.style.width = `${Math.min(100, stats.used_percent || 0)}%`;
+    } else {
+      if (quotaText) quotaText.textContent = '';
+      if (progressFill) progressFill.style.width = '100%';
+    }
+
+    if (objCountText) objCountText.textContent = `${stats.total_objects.toLocaleString()} objects`;
+    if (badge) {
+      badge.textContent = stats.total_objects.toLocaleString();
+      badge.style.display = 'inline-block';
+    }
+  } else {
+    if (pill) {
+      pill.className = 'storage-status-pill error';
+      if (statusText) statusText.textContent = stats.status === 'unconfigured' ? 'Offline' : 'Error';
+    }
+    if (usedText) usedText.textContent = 'Storage unavailable';
+    if (quotaText) quotaText.textContent = '';
+    if (progressFill) progressFill.style.width = '0%';
+    if (objCountText) objCountText.textContent = 'Check credentials';
+  }
+}
+
+function renderS3SidebarWidgetError(errMsg) {
+  const pill = document.getElementById('sidebarS3StatusPill');
+  const statusText = document.getElementById('sidebarS3StatusText');
+  const usedText = document.getElementById('sidebarS3UsedText');
+  if (pill) {
+    pill.className = 'storage-status-pill error';
+    if (statusText) statusText.textContent = 'Error';
+  }
+  if (usedText) usedText.textContent = 'Unavailable';
+}
+
+function renderS3OverviewCards(stats) {
+  const bucketNameEl = document.getElementById('s3StatBucketName');
+  const regionEl = document.getElementById('s3StatRegion');
+  const totalBytesEl = document.getElementById('s3StatTotalBytes');
+  const quotaSubtextEl = document.getElementById('s3StatQuotaSubtext');
+  const totalObjectsEl = document.getElementById('s3StatTotalObjects');
+  const folderCountEl = document.getElementById('s3StatFolderCount');
+  const badgeEl = document.getElementById('s3StatStatusBadge');
+  const lastRefreshedEl = document.getElementById('s3StatLastRefreshed');
+  const codeEl = document.getElementById('s3HeaderBucketCode');
+
+  if (codeEl && stats.bucket) codeEl.textContent = stats.bucket;
+  if (bucketNameEl) bucketNameEl.textContent = stats.bucket || '—';
+  if (regionEl) regionEl.textContent = `Region: ${stats.region || 'ap-south-2'} • Private SSE-S3`;
+
+  if (totalBytesEl) totalBytesEl.textContent = stats.total_bytes_formatted || '0 B';
+
+  if (stats.quota_bytes && stats.quota_bytes > 0) {
+    if (quotaSubtextEl) quotaSubtextEl.textContent = `Quota: ${stats.quota_bytes_formatted} (${stats.used_percent}% used)`;
+
+    const quotaCard = document.getElementById('s3QuotaCard');
+    if (quotaCard) quotaCard.style.display = 'block';
+
+    const progressText = document.getElementById('s3QuotaProgressText');
+    const progressBar = document.getElementById('s3QuotaProgressBar');
+    const percentLabel = document.getElementById('s3QuotaPercentLabel');
+    const remainingLabel = document.getElementById('s3QuotaRemainingLabel');
+
+    if (progressText) progressText.textContent = `${stats.total_bytes_formatted} / ${stats.quota_bytes_formatted}`;
+    if (progressBar) progressBar.style.width = `${Math.min(100, stats.used_percent || 0)}%`;
+    if (percentLabel) percentLabel.textContent = `${stats.used_percent}% of quota utilized`;
+    if (remainingLabel) remainingLabel.textContent = `${stats.remaining_bytes_formatted} remaining`;
+  } else {
+    if (quotaSubtextEl) quotaSubtextEl.textContent = 'No quota limit (Actual usage)';
+    const quotaCard = document.getElementById('s3QuotaCard');
+    if (quotaCard) quotaCard.style.display = 'none';
+  }
+
+  if (totalObjectsEl) totalObjectsEl.textContent = `${stats.total_objects.toLocaleString()} Objects`;
+  if (folderCountEl) folderCountEl.textContent = `${(stats.top_folders || []).length} active prefixes in bucket`;
+
+  if (badgeEl) {
+    if (stats.status === 'connected') {
+      badgeEl.className = 'badge badge-success';
+      badgeEl.style.background = '#DCFCE7';
+      badgeEl.style.color = '#15803D';
+      badgeEl.textContent = 'Connected (Live)';
+    } else {
+      badgeEl.className = 'badge badge-danger';
+      badgeEl.style.background = '#FEE2E2';
+      badgeEl.style.color = '#B91C1C';
+      badgeEl.textContent = stats.status === 'unconfigured' ? 'Unconfigured' : 'Connection Error';
+    }
+  }
+
+  if (lastRefreshedEl) {
+    if (stats.last_refreshed) {
+      lastRefreshedEl.textContent = `Refreshed: ${formatISTDateTime(stats.last_refreshed)}`;
+    } else {
+      lastRefreshedEl.textContent = 'Refreshed: Just now';
+    }
+  }
+}
+
+async function loadS3Explorer(prefix = '', token = null) {
+  state.s3Storage.isLoading = true;
+  state.s3Storage.currentPrefix = prefix;
+
+  const tableBody = document.getElementById('s3ExplorerTableBody');
+  const emptyState = document.getElementById('s3ExplorerEmptyState');
+  const errorState = document.getElementById('s3ExplorerErrorState');
+  const countLabel = document.getElementById('s3ExplorerCountLabel');
+  const nextBtn = document.getElementById('s3NextPageBtn');
+  const prevBtn = document.getElementById('s3PrevPageBtn');
+  const searchInput = document.getElementById('s3ExplorerSearchInput');
+
+  if (searchInput) searchInput.value = '';
+  if (emptyState) emptyState.style.display = 'none';
+  if (errorState) errorState.style.display = 'none';
+
+  if (tableBody) {
+    tableBody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align: center; padding: 36px 20px; color: var(--text-secondary);">
+          <div class="spinner" style="margin: 0 auto 10px; width: 24px; height: 24px;"></div>
+          <span>Retrieving objects from AWS S3 (ap-south-2)...</span>
+        </td>
+      </tr>
+    `;
+  }
+
+  try {
+    let url = `/api/storage/s3/objects?prefix=${encodeURIComponent(prefix)}`;
+    if (token) {
+      url += `&continuation_token=${encodeURIComponent(token)}`;
+    }
+
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const data = await res.json();
+
+    if (data.error) throw new Error(data.error);
+
+    state.s3Storage.currentFolders = data.folders || [];
+    state.s3Storage.currentFiles = data.files || [];
+    state.s3Storage.rawFiles = data.files || [];
+    state.s3Storage.isTruncated = data.is_truncated;
+    state.s3Storage.continuationToken = data.next_continuation_token;
+
+    renderS3Breadcrumbs(data.breadcrumbs || []);
+    renderS3TableRows(data.folders || [], data.files || []);
+
+    const totalInView = (data.folders || []).length + (data.files || []).length;
+    if (countLabel) {
+      countLabel.textContent = `Showing ${totalInView} item${totalInView === 1 ? '' : 's'} in ${prefix ? `'${prefix}'` : 'Root'}`;
+    }
+
+    if (nextBtn) {
+      nextBtn.disabled = !data.is_truncated;
+    }
+    if (prevBtn) {
+      prevBtn.disabled = state.s3Storage.tokenHistory.length === 0;
+    }
+
+  } catch (err) {
+    console.error('Failed to load S3 objects:', err);
+    if (tableBody) tableBody.innerHTML = '';
+    if (errorState) {
+      errorState.style.display = 'block';
+      const msgEl = document.getElementById('s3ExplorerErrorMessage');
+      if (msgEl) msgEl.textContent = err.message || 'Could not list objects from S3 bucket.';
+    }
+  } finally {
+    state.s3Storage.isLoading = false;
+  }
+}
+
+function renderS3Breadcrumbs(breadcrumbs) {
+  const container = document.getElementById('s3BreadcrumbsTrail');
+  if (!container) return;
+
+  container.innerHTML = '';
+  breadcrumbs.forEach((crumb, idx) => {
+    const isLast = idx === breadcrumbs.length - 1;
+
+    const crumbEl = document.createElement('span');
+    crumbEl.className = `s3-breadcrumb-crumb ${isLast ? 'active' : ''}`;
+    crumbEl.textContent = crumb.name;
+    if (!isLast) {
+      crumbEl.title = `Navigate to ${crumb.prefix || 'Root'}`;
+      crumbEl.addEventListener('click', () => {
+        state.s3Storage.tokenHistory = [];
+        loadS3Explorer(crumb.prefix);
+      });
+    }
+    container.appendChild(crumbEl);
+
+    if (!isLast) {
+      const divEl = document.createElement('span');
+      divEl.className = 's3-breadcrumb-divider';
+      divEl.textContent = '>';
+      container.appendChild(divEl);
+    }
+  });
+
+  const parentBtn = document.getElementById('s3ParentDirBtn');
+  if (parentBtn) {
+    parentBtn.disabled = breadcrumbs.length <= 1;
+  }
+}
+
+function renderS3TableRows(folders, files) {
+  const tableBody = document.getElementById('s3ExplorerTableBody');
+  const emptyState = document.getElementById('s3ExplorerEmptyState');
+  if (!tableBody) return;
+
+  tableBody.innerHTML = '';
+
+  if (folders.length === 0 && files.length === 0) {
+    if (emptyState) emptyState.style.display = 'block';
+    return;
+  }
+
+  if (emptyState) emptyState.style.display = 'none';
+
+  // Render Folders first
+  folders.forEach(f => {
+    const tr = document.createElement('tr');
+    tr.className = 's3-row-clickable';
+    tr.innerHTML = `
+      <td>
+        <span class="s3-icon-folder">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"></path>
+          </svg>
+        </span>
+        <strong style="color: var(--navy-darkest); font-family: var(--font-mono); font-size: 13px;">${escapeHtml(f.name)}</strong>
+      </td>
+      <td>
+        <span class="s3-type-pill folder">Folder</span>
+      </td>
+      <td style="color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px;">—</td>
+      <td style="color: var(--text-secondary); font-size: 12px;">—</td>
+      <td style="text-align: right; color: var(--text-secondary); font-size: 12px;">—</td>
+      <td style="text-align: right;">
+        <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation(); navigateS3Folder('${escapeHtml(f.prefix)}')">
+          Open &rarr;
+        </button>
+      </td>
+    `;
+    tr.addEventListener('click', () => {
+      state.s3Storage.tokenHistory = [];
+      loadS3Explorer(f.prefix);
+    });
+    tableBody.appendChild(tr);
+  });
+
+  // Render Files
+  files.forEach(f => {
+    const tr = document.createElement('tr');
+    const isPdf = f.type === 'pdf';
+    tr.innerHTML = `
+      <td>
+        <span class="s3-icon-file ${isPdf ? 'pdf' : ''}">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+        </span>
+        <span style="font-family: var(--font-mono); font-size: 12.5px; color: var(--navy-darkest);">${escapeHtml(f.filename)}</span>
+      </td>
+      <td>
+        <span class="s3-type-pill ${isPdf ? 'pdf' : ''}">${isPdf ? 'PDF' : escapeHtml(f.type.toUpperCase())}</span>
+      </td>
+      <td style="font-family: var(--font-mono); font-size: 12px; font-weight: 600;">
+        ${escapeHtml(f.size_formatted)}
+      </td>
+      <td style="font-size: 11.5px; font-family: var(--font-mono); color: var(--text-secondary);">
+        ${escapeHtml(f.storage_class || 'STANDARD')}
+      </td>
+      <td style="text-align: right; font-size: 11.5px; color: var(--text-secondary); font-family: var(--font-mono);">
+        ${escapeHtml(f.last_modified_formatted || '—')}
+      </td>
+      <td style="text-align: right;">
+        <div class="s3-action-btn-group">
+          <button class="btn btn-secondary btn-sm" title="Secure inline view in new tab" onclick="viewS3Object('${escapeHtml(f.key)}')">
+            View
+          </button>
+          <button class="btn btn-secondary btn-sm" title="Download via presigned URL" onclick="downloadS3Object('${escapeHtml(f.key)}')">
+            Download
+          </button>
+        </div>
+      </td>
+    `;
+    tableBody.appendChild(tr);
+  });
+}
+
+function navigateS3Folder(prefix) {
+  state.s3Storage.tokenHistory = [];
+  loadS3Explorer(prefix);
+}
+
+function navigateS3ParentFolder() {
+  const current = state.s3Storage.currentPrefix || '';
+  if (!current) return;
+
+  const parts = current.replace(/\/$/, '').split('/');
+  parts.pop();
+  const parent = parts.length > 0 ? parts.join('/') + '/' : '';
+  state.s3Storage.tokenHistory = [];
+  loadS3Explorer(parent);
+}
+
+function filterS3ExplorerRows() {
+  const query = (document.getElementById('s3ExplorerSearchInput')?.value || '').trim().toLowerCase();
+  const filteredFolders = state.s3Storage.currentFolders.filter(f => !query || f.name.toLowerCase().includes(query));
+  const filteredFiles = state.s3Storage.rawFiles.filter(f => !query || f.filename.toLowerCase().includes(query));
+  renderS3TableRows(filteredFolders, filteredFiles);
+
+  const countLabel = document.getElementById('s3ExplorerCountLabel');
+  if (countLabel) {
+    countLabel.textContent = `Showing ${filteredFolders.length + filteredFiles.length} item(s)${query ? ` matching '${query}'` : ''}`;
+  }
+}
+
+function navigateS3NextPage() {
+  if (!state.s3Storage.continuationToken) return;
+  state.s3Storage.tokenHistory.push(state.s3Storage.continuationToken);
+  loadS3Explorer(state.s3Storage.currentPrefix, state.s3Storage.continuationToken);
+}
+
+function navigateS3PrevPage() {
+  if (state.s3Storage.tokenHistory.length === 0) return;
+  state.s3Storage.tokenHistory.pop();
+  const prevToken = state.s3Storage.tokenHistory.length > 0
+    ? state.s3Storage.tokenHistory[state.s3Storage.tokenHistory.length - 1]
+    : null;
+  loadS3Explorer(state.s3Storage.currentPrefix, prevToken);
+}
+
+function refreshS3Storage(force = true) {
+  showToast('Refreshing S3 bucket telemetry...', 'info');
+  loadS3StorageStats(force);
+  loadS3Explorer(state.s3Storage.currentPrefix || '');
+}
+
+async function viewS3Object(key) {
+  try {
+    showToast('Generating secure temporary view link...', 'info');
+    const res = await fetch(`/api/storage/s3/presigned-url?key=${encodeURIComponent(key)}&inline=true`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.url) {
+      window.open(data.url, '_blank', 'noopener,noreferrer');
+    }
+  } catch (err) {
+    console.error('Failed to view S3 object:', err);
+    showToast(`Failed to open document: ${err.message}`, 'error');
+  }
+}
+
+async function downloadS3Object(key) {
+  try {
+    showToast('Preparing secure download link...', 'info');
+    const res = await fetch(`/api/storage/s3/presigned-url?key=${encodeURIComponent(key)}&inline=false`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.url) {
+      const a = document.createElement('a');
+      a.href = data.url;
+      a.download = key.split('/').pop() || 'document.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  } catch (err) {
+    console.error('Failed to download S3 object:', err);
+    showToast(`Failed to download: ${err.message}`, 'error');
+  }
+}
+

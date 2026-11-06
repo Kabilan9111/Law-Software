@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from backend.app.config import settings
 from backend.app.database import init_db, SessionLocal
-from backend.app.routes import pdf_jobs, documents, viewer, messaging
+from backend.app.routes import pdf_jobs, documents, viewer, messaging, storage_explorer
 from backend.app.ocr_engine import is_tesseract_available
 from backend.app.messaging.templates_seed import seed_default_templates
 from backend.app.messaging.worker import recover_interrupted_jobs
@@ -61,6 +61,7 @@ app.include_router(pdf_jobs.router)
 app.include_router(documents.router)
 app.include_router(viewer.router)
 app.include_router(messaging.router)
+app.include_router(storage_explorer.router)
 
 
 # Health & Diagnostics

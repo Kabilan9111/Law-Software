@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -77,9 +77,49 @@
           </svg>
           Security Audit Trail
         </a>
+
+        <div class="nav-label">Cloud Infrastructure</div>
+        <a class="nav-item" data-tab="storage" id="nav-storage">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          S3 Storage Explorer
+          <span class="nav-badge" id="navS3ObjectCountBadge" style="display: none;">0</span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">
+        <!-- Compact AWS S3 Storage Widget -->
+        <div class="sidebar-storage-widget" id="sidebarStorageWidget" title="Click to open AWS S3 Storage Explorer">
+          <div class="storage-widget-header">
+            <div class="storage-widget-title">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+                <line x1="12" y1="22.08" x2="12" y2="12"></line>
+              </svg>
+              <span>AWS S3 Storage</span>
+            </div>
+            <span class="storage-status-pill connecting" id="sidebarS3StatusPill">
+              <span class="storage-status-dot"></span>
+              <span id="sidebarS3StatusText">Connecting...</span>
+            </span>
+          </div>
+          <div class="storage-widget-body">
+            <div class="storage-metric-row">
+              <span class="storage-used-val" id="sidebarS3UsedText">Loading...</span>
+              <span class="storage-quota-val" id="sidebarS3QuotaText"></span>
+            </div>
+            <div class="storage-progress-container" id="sidebarS3ProgressContainer">
+              <div class="storage-progress-fill" id="sidebarS3ProgressFill" style="width: 0%;"></div>
+            </div>
+            <div class="storage-widget-footer-text" id="sidebarS3FooterText">
+              <span>ap-south-2</span>
+              <span id="sidebarS3ObjectCountText">-- objects</span>
+            </div>
+          </div>
+        </div>
+
         <div class="env-pill">
           <span class="env-dot"></span>
           <span>Engine Status: <strong id="sidebarOcrStatus" class="env-text">Ready</strong></span>
@@ -1228,6 +1268,209 @@ GGS Associates</textarea>
                   <button class="btn btn-secondary btn-sm" id="btnPrevTrackingPage" onclick="changeTrackingPage(-1)">&larr; Previous</button>
                   <button class="btn btn-secondary btn-sm" id="btnNextTrackingPage" onclick="changeTrackingPage(1)">Next &rarr;</button>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- TAB 7: AWS S3 Storage Monitor & File Explorer -->
+        <!-- ================================================================ -->
+        <section id="tab-storage" class="tab-content" style="display: none;">
+          <!-- Storage Telemetry & Metrics Row -->
+          <div class="storage-kpi-grid">
+            <!-- Card 1: Bucket & Region -->
+            <div class="kpi-card">
+              <div class="kpi-icon-wrapper" style="background: rgba(13, 21, 40, 0.08); color: var(--navy-darkest);">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+                  <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+                  <line x1="12" y1="22.08" x2="12" y2="12"></line>
+                </svg>
+              </div>
+              <div class="kpi-content">
+                <span class="kpi-label">Configured S3 Bucket</span>
+                <span class="kpi-value" id="s3StatBucketName" style="font-size: 13.5px; font-family: var(--font-mono); word-break: break-all;">Loading...</span>
+                <span class="kpi-subtext" id="s3StatRegion">Region: ap-south-2 &bull; Private SSE-S3</span>
+              </div>
+            </div>
+
+            <!-- Card 2: Actual Storage Consumed -->
+            <div class="kpi-card">
+              <div class="kpi-icon-wrapper" style="background: rgba(143, 16, 45, 0.1); color: var(--primary-burgundy);">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </div>
+              <div class="kpi-content">
+                <span class="kpi-label">Actual Storage Consumed</span>
+                <span class="kpi-value" id="s3StatTotalBytes">--</span>
+                <span class="kpi-subtext" id="s3StatQuotaSubtext">Real-time object aggregate</span>
+              </div>
+            </div>
+
+            <!-- Card 3: Total Object Count -->
+            <div class="kpi-card">
+              <div class="kpi-icon-wrapper" style="background: rgba(16, 185, 129, 0.1); color: #059669;">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                </svg>
+              </div>
+              <div class="kpi-content">
+                <span class="kpi-label">Total Cloud Objects</span>
+                <span class="kpi-value" id="s3StatTotalObjects">--</span>
+                <span class="kpi-subtext" id="s3StatFolderCount">-- active prefixes</span>
+              </div>
+            </div>
+
+            <!-- Card 4: Connection & Telemetry -->
+            <div class="kpi-card">
+              <div class="kpi-icon-wrapper" style="background: rgba(59, 130, 246, 0.1); color: #2563EB;">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                </svg>
+              </div>
+              <div class="kpi-content">
+                <span class="kpi-label">AWS S3 Connection</span>
+                <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+                  <span class="badge" id="s3StatStatusBadge" style="background:#E2E8F0; color:#475569;">Checking...</span>
+                </div>
+                <span class="kpi-subtext" id="s3StatLastRefreshed">Last refreshed: --</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quota Progress Card (Shown only if quota configured) -->
+          <div id="s3QuotaCard" class="card" style="margin-bottom: 20px; display: none;">
+            <div class="card-body" style="padding: 16px 20px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <span style="font-size: 13.5px; font-weight: 600; color: var(--navy-darkest);">Storage Quota Utilization</span>
+                <span style="font-size: 13px; font-family: var(--font-mono); color: var(--text-secondary);" id="s3QuotaProgressText">-- / --</span>
+              </div>
+              <div style="height: 8px; background: #E2E8F0; border-radius: 4px; overflow: hidden;">
+                <div id="s3QuotaProgressBar" style="height: 100%; width: 0%; background: var(--primary-burgundy); transition: width 0.3s ease;"></div>
+              </div>
+              <div style="display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-secondary); margin-top: 6px;">
+                <span id="s3QuotaPercentLabel">0% used</span>
+                <span id="s3QuotaRemainingLabel">-- remaining</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- S3 Bucket File & Folder Explorer Card -->
+          <div class="card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+              <div>
+                <h2>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                  S3 File &amp; Folder Explorer
+                </h2>
+                <p style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">
+                  Real-time hierarchical browser for documents stored in <code id="s3HeaderBucketCode">lexflow-ggs-associates-documents-090369079963-ap-south-2-an</code>.
+                </p>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <div class="search-box" style="width: 240px;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <input type="text" id="s3ExplorerSearchInput" placeholder="Filter files in folder..." oninput="filterS3ExplorerRows()">
+                </div>
+                <button class="btn btn-secondary btn-sm" id="s3ParentDirBtn" onclick="navigateS3ParentFolder()" title="Go to parent directory">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                  Up
+                </button>
+                <button class="btn btn-secondary btn-sm" onclick="refreshS3Storage(true)" title="Force re-scan from AWS">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <polyline points="1 20 1 14 7 14"></polyline>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                  </svg>
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <!-- Breadcrumbs Toolbar -->
+            <div class="s3-breadcrumbs-bar">
+              <span class="s3-breadcrumbs-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                  <polyline points="9 22 9 12 15 12 15 22"></polyline>
+                </svg>
+                Location:
+              </span>
+              <div class="s3-breadcrumbs-trail" id="s3BreadcrumbsTrail">
+                <!-- Dynamically generated breadcrumbs: Root / folder / subfolder / -->
+              </div>
+            </div>
+
+            <div class="card-body" style="padding: 0;">
+              <!-- S3 Explorer Table -->
+              <div class="table-responsive">
+                <table class="legal-table" id="s3ExplorerTable">
+                  <thead>
+                    <tr>
+                      <th style="width: 44%;">Object / Folder Name</th>
+                      <th style="width: 14%;">Type</th>
+                      <th style="width: 12%;">Size</th>
+                      <th style="width: 12%;">Storage Class</th>
+                      <th style="width: 18%; text-align: right;">Last Modified (UTC)</th>
+                      <th style="width: 110px; text-align: right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="s3ExplorerTableBody">
+                    <!-- Populated by JS -->
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Empty State Container -->
+              <div id="s3ExplorerEmptyState" style="display: none; padding: 48px 20px; text-align: center;">
+                <div style="width: 48px; height: 48px; margin: 0 auto 12px; color: #94A3B8;">
+                  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                </div>
+                <h4 style="font-size: 15px; font-weight: 600; color: var(--navy-darkest); margin-bottom: 4px;">This folder is empty</h4>
+                <p style="font-size: 13px; color: var(--text-secondary);" id="s3ExplorerEmptyMessage">No files or subfolders found in this prefix.</p>
+              </div>
+
+              <!-- Error State Container -->
+              <div id="s3ExplorerErrorState" style="display: none; padding: 36px 20px; text-align: center;">
+                <div style="width: 44px; height: 44px; margin: 0 auto 12px; color: #EF4444;">
+                  <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="8" x2="12" y2="12"></line>
+                    <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                  </svg>
+                </div>
+                <h4 style="font-size: 15px; font-weight: 600; color: #991B1B; margin-bottom: 4px;">Failed to Load S3 Objects</h4>
+                <p style="font-size: 12.5px; color: var(--text-secondary); max-width: 500px; margin: 0 auto 14px;" id="s3ExplorerErrorMessage">An error occurred while communicating with AWS S3.</p>
+                <button class="btn btn-secondary btn-sm" onclick="refreshS3Storage(true)">Retry Connection</button>
+              </div>
+            </div>
+
+            <!-- Explorer Table Footer / Pagination -->
+            <div class="card-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 20px;">
+              <span style="font-size: 12px; color: var(--text-secondary);" id="s3ExplorerCountLabel">
+                Showing 0 items
+              </span>
+              <div style="display: flex; gap: 8px;">
+                <button class="btn btn-secondary btn-sm" id="s3PrevPageBtn" onclick="navigateS3PrevPage()" disabled>
+                  &larr; Previous
+                </button>
+                <button class="btn btn-secondary btn-sm" id="s3NextPageBtn" onclick="navigateS3NextPage()" disabled>
+                  Next &rarr;
+                </button>
               </div>
             </div>
           </div>

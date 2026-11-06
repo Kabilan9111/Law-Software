@@ -1,7 +1,9 @@
 import io
 import os
+import time
 import uuid
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, List, Dict, Any, Optional, Union
 import boto3
@@ -11,6 +13,22 @@ from botocore.exceptions import ClientError
 from backend.app.config import settings
 
 logger = logging.getLogger("lexflow.s3")
+
+
+def format_bytes(size_bytes: int) -> str:
+    """Format raw byte counts into clean human-readable units."""
+    if size_bytes < 0:
+        return "0 B"
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    elif size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    elif size_bytes < 1024 * 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.2f} MB"
+    elif size_bytes < 1024 * 1024 * 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+    else:
+        return f"{size_bytes / (1024 * 1024 * 1024 * 1024):.2f} TB"
 
 
 class S3StorageService:
@@ -31,6 +49,8 @@ class S3StorageService:
         self.region_name = region_name or settings.AWS_REGION or "ap-south-2"
         self._client = None
         self._exists_cache: Dict[str, bool] = {}
+        self._stats_cache: Optional[Dict[str, Any]] = None
+        self._stats_cached_time: float = 0.0
 
     def _get_client(self):
         """Lazy-initialize thread-safe boto3 S3 client with standard credential chain."""
@@ -267,6 +287,222 @@ class S3StorageService:
                 return False
             logger.warning(f"S3 head_object returned code {error_code} for {clean_key}: {e}")
             return False
+
+    def get_bucket_storage_stats(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """
+        Calculates real-time storage metrics from actual S3 objects.
+        Results are cached in memory for 30s to prevent excessive API load.
+        """
+        now = time.time()
+        if not force_refresh and self._stats_cache and (now - self._stats_cached_time < 30.0):
+            return self._stats_cache
+
+        from botocore.exceptions import NoCredentialsError, PartialCredentialsError
+
+        stats: Dict[str, Any] = {
+            "bucket": self.bucket_name,
+            "region": self.region_name,
+            "status": "disconnected",
+            "error": None,
+            "total_bytes": 0,
+            "total_bytes_formatted": "0 B",
+            "total_objects": 0,
+            "quota_bytes": getattr(settings, "S3_STORAGE_QUOTA_BYTES", None),
+            "quota_bytes_formatted": None,
+            "used_percent": None,
+            "remaining_bytes": None,
+            "remaining_bytes_formatted": None,
+            "top_folders": [],
+            "last_refreshed": datetime.now(timezone.utc).isoformat()
+        }
+
+        quota_bytes = getattr(settings, "S3_STORAGE_QUOTA_BYTES", None)
+        if quota_bytes and quota_bytes > 0:
+            stats["quota_bytes_formatted"] = format_bytes(quota_bytes)
+
+        try:
+            client = self._get_client()
+            client.head_bucket(Bucket=self.bucket_name)
+            stats["status"] = "connected"
+
+            paginator = client.get_paginator("list_objects_v2")
+            total_bytes = 0
+            total_objects = 0
+            folder_stats: Dict[str, Dict[str, int]] = {}
+
+            for page in paginator.paginate(Bucket=self.bucket_name):
+                contents = page.get("Contents", [])
+                for obj in contents:
+                    sz = obj.get("Size", 0)
+                    total_bytes += sz
+                    total_objects += 1
+
+                    k = obj.get("Key", "")
+                    first_slash = k.find("/")
+                    top_f = k[:first_slash + 1] if first_slash != -1 else "Root Files"
+                    if top_f not in folder_stats:
+                        folder_stats[top_f] = {"count": 0, "bytes": 0}
+                    folder_stats[top_f]["count"] += 1
+                    folder_stats[top_f]["bytes"] += sz
+
+            stats["total_bytes"] = total_bytes
+            stats["total_bytes_formatted"] = format_bytes(total_bytes)
+            stats["total_objects"] = total_objects
+
+            if quota_bytes and quota_bytes > 0:
+                stats["used_percent"] = round((total_bytes / quota_bytes) * 100, 2)
+                rem = max(0, quota_bytes - total_bytes)
+                stats["remaining_bytes"] = rem
+                stats["remaining_bytes_formatted"] = format_bytes(rem)
+
+            top_folders_list = []
+            for folder_name, data in sorted(folder_stats.items(), key=lambda item: item[1]["bytes"], reverse=True):
+                top_folders_list.append({
+                    "folder": folder_name,
+                    "count": data["count"],
+                    "bytes": data["bytes"],
+                    "bytes_formatted": format_bytes(data["bytes"])
+                })
+            stats["top_folders"] = top_folders_list
+
+            self._stats_cache = stats
+            self._stats_cached_time = now
+            return stats
+
+        except (NoCredentialsError, PartialCredentialsError) as e:
+            stats["status"] = "unconfigured"
+            stats["error"] = "AWS credentials not located on host."
+            return stats
+        except ClientError as e:
+            err_code = e.response.get("Error", {}).get("Code", "Error")
+            stats["status"] = "error"
+            stats["error"] = f"AWS S3 error ({err_code}): {str(e)}"
+            return stats
+        except Exception as e:
+            stats["status"] = "error"
+            stats["error"] = f"Unexpected S3 connection error: {str(e)}"
+            return stats
+
+    def explore_bucket(
+        self,
+        prefix: str = "",
+        delimiter: str = "/",
+        continuation_token: Optional[str] = None,
+        max_keys: int = 50,
+        search: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Hierarchical file and virtual folder navigation for S3 bucket.
+        Parses CommonPrefixes as folders and Contents as files.
+        """
+        clean_prefix = prefix.replace("\\", "/").lstrip("/")
+        if clean_prefix and not clean_prefix.endswith("/") and not search:
+            clean_prefix += "/"
+
+        # Breadcrumbs construction
+        breadcrumbs = [{"name": "Root (Bucket)", "prefix": ""}]
+        if clean_prefix:
+            parts = [p for p in clean_prefix.strip("/").split("/") if p]
+            accum = ""
+            for part in parts:
+                accum += f"{part}/"
+                breadcrumbs.append({"name": part, "prefix": accum})
+
+        client = self._get_client()
+
+        params: Dict[str, Any] = {
+            "Bucket": self.bucket_name,
+            "Prefix": clean_prefix,
+            "Delimiter": delimiter,
+            "MaxKeys": max(1, min(max_keys, 200))
+        }
+        if continuation_token:
+            params["ContinuationToken"] = continuation_token
+
+        try:
+            response = client.list_objects_v2(**params)
+        except Exception as e:
+            logger.error(f"S3 explore_bucket list failed for prefix '{clean_prefix}': {e}")
+            return {
+                "prefix": clean_prefix,
+                "current_folder": os.path.basename(clean_prefix.rstrip("/")) or "Root",
+                "breadcrumbs": breadcrumbs,
+                "folders": [],
+                "files": [],
+                "is_truncated": False,
+                "next_continuation_token": None,
+                "error": str(e)
+            }
+
+        # Subfolders from CommonPrefixes
+        folders = []
+        for cp in response.get("CommonPrefixes", []):
+            full_pfx = cp.get("Prefix", "")
+            sub_name = full_pfx[len(clean_prefix):].strip("/")
+            if not sub_name:
+                continue
+            if search and search.lower() not in sub_name.lower():
+                continue
+            folders.append({
+                "name": sub_name,
+                "prefix": full_pfx,
+                "type": "folder"
+            })
+
+        # Files from Contents
+        files = []
+        for obj in response.get("Contents", []):
+            key = obj.get("Key", "")
+            # Exclude directory marker itself
+            if key == clean_prefix or key.endswith("/"):
+                continue
+
+            fname = os.path.basename(key)
+            if search and search.lower() not in fname.lower():
+                continue
+
+            sz = obj.get("Size", 0)
+            lm = obj.get("LastModified")
+            sc = obj.get("StorageClass", "STANDARD")
+
+            ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+            if ext == "pdf":
+                f_type = "pdf"
+            elif ext in ("png", "jpg", "jpeg", "gif", "webp", "svg"):
+                f_type = "image"
+            elif ext in ("csv", "xlsx", "xls"):
+                f_type = "data"
+            elif ext in ("txt", "log", "json"):
+                f_type = "text"
+            else:
+                f_type = "file"
+
+            # Formatted IST date
+            lm_formatted = lm.strftime("%d %b %Y, %I:%M %p UTC") if lm else "—"
+
+            files.append({
+                "key": key,
+                "filename": fname,
+                "size": sz,
+                "size_formatted": format_bytes(sz),
+                "last_modified": lm.isoformat() if lm else None,
+                "last_modified_formatted": lm_formatted,
+                "storage_class": sc,
+                "type": f_type
+            })
+
+        return {
+            "prefix": clean_prefix,
+            "current_folder": os.path.basename(clean_prefix.rstrip("/")) or "Root",
+            "breadcrumbs": breadcrumbs,
+            "folders": folders,
+            "files": files,
+            "is_truncated": response.get("IsTruncated", False),
+            "next_continuation_token": response.get("NextContinuationToken"),
+            "key_count": response.get("KeyCount", len(folders) + len(files)),
+            "error": None
+        }
+
 
 
 # Global S3 service instance
