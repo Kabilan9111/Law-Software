@@ -43,8 +43,6 @@ class Settings:
         self.AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY") or None
         self.AWS_SESSION_TOKEN = os.getenv("AWS_SESSION_TOKEN") or None
         self.S3_PRESIGNED_EXPIRY_SECONDS = int(os.getenv("S3_PRESIGNED_EXPIRY_SECONDS", "3600"))
-        quota_env = os.getenv("S3_STORAGE_QUOTA_BYTES")
-        self.S3_STORAGE_QUOTA_BYTES = int(quota_env) if quota_env and quota_env.isdigit() else None
 
         # OCR & Detection
         self.TESSERACT_CMD = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
@@ -77,5 +75,21 @@ class Settings:
         # Background Worker Tuning
         self.MESSAGING_BATCH_SIZE = int(os.getenv("MESSAGING_BATCH_SIZE", "25"))
         self.MESSAGING_BATCH_DELAY_SECONDS = float(os.getenv("MESSAGING_BATCH_DELAY_SECONDS", "0.2"))
+
+    @property
+    def S3_STORAGE_QUOTA_BYTES(self):
+        if hasattr(self, "_s3_quota_override"):
+            return self._s3_quota_override
+        quota_env = os.getenv("S3_STORAGE_QUOTA_BYTES")
+        return int(quota_env) if quota_env and quota_env.isdigit() else None
+
+    @S3_STORAGE_QUOTA_BYTES.setter
+    def S3_STORAGE_QUOTA_BYTES(self, value):
+        self._s3_quota_override = value
+
+    @S3_STORAGE_QUOTA_BYTES.deleter
+    def S3_STORAGE_QUOTA_BYTES(self):
+        if hasattr(self, "_s3_quota_override"):
+            del self._s3_quota_override
 
 settings = Settings()

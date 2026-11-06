@@ -294,7 +294,23 @@ class S3StorageService:
         Results are cached in memory for 30s to prevent excessive API load.
         """
         now = time.time()
+        quota_bytes = getattr(settings, "S3_STORAGE_QUOTA_BYTES", None)
+
         if not force_refresh and self._stats_cache and (now - self._stats_cached_time < 30.0):
+            if self._stats_cache.get("quota_bytes") != quota_bytes:
+                self._stats_cache["quota_bytes"] = quota_bytes
+                if quota_bytes and quota_bytes > 0:
+                    self._stats_cache["quota_bytes_formatted"] = format_bytes(quota_bytes)
+                    tot = self._stats_cache.get("total_bytes", 0)
+                    self._stats_cache["used_percent"] = round((tot / quota_bytes) * 100, 2)
+                    rem = max(0, quota_bytes - tot)
+                    self._stats_cache["remaining_bytes"] = rem
+                    self._stats_cache["remaining_bytes_formatted"] = format_bytes(rem)
+                else:
+                    self._stats_cache["quota_bytes_formatted"] = None
+                    self._stats_cache["used_percent"] = None
+                    self._stats_cache["remaining_bytes"] = None
+                    self._stats_cache["remaining_bytes_formatted"] = None
             return self._stats_cache
 
         from botocore.exceptions import NoCredentialsError, PartialCredentialsError

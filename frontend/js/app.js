@@ -3507,6 +3507,22 @@ function closeClientTrackingModal() {
 // AWS S3 Storage Monitor & File Explorer Controller
 // ==============================================================================
 
+function formatCompactSidebarTime(isoString) {
+  if (!isoString) return 'just now';
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return 'just now';
+    return d.toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+  } catch (e) {
+    return 'just now';
+  }
+}
+
 function initS3StorageWidget() {
   const widget = document.getElementById('sidebarStorageWidget');
   if (widget) {
@@ -3516,6 +3532,14 @@ function initS3StorageWidget() {
   }
   // Load initial stats for sidebar widget
   loadS3StorageStats(false);
+
+  // Periodic auto-refresh every 60 seconds
+  if (state.s3Storage.refreshInterval) {
+    clearInterval(state.s3Storage.refreshInterval);
+  }
+  state.s3Storage.refreshInterval = setInterval(() => {
+    loadS3StorageStats(false);
+  }, 60000);
 }
 
 async function loadS3StorageStats(forceRefresh = false) {
@@ -3538,7 +3562,9 @@ function renderS3SidebarWidget(stats) {
   const usedText = document.getElementById('sidebarS3UsedText');
   const quotaText = document.getElementById('sidebarS3QuotaText');
   const progressFill = document.getElementById('sidebarS3ProgressFill');
+  const regionText = document.getElementById('sidebarS3RegionText');
   const objCountText = document.getElementById('sidebarS3ObjectCountText');
+  const lastUpdatedText = document.getElementById('sidebarS3LastUpdatedText');
   const badge = document.getElementById('navS3ObjectCountBadge');
 
   if (stats.status === 'connected') {
@@ -3546,19 +3572,30 @@ function renderS3SidebarWidget(stats) {
       pill.className = 'storage-status-pill';
       if (statusText) statusText.textContent = 'Connected';
     }
-    if (usedText) usedText.textContent = `${stats.total_bytes_formatted} used`;
+    if (usedText) usedText.textContent = stats.total_bytes_formatted || '0 B';
 
     if (stats.quota_bytes && stats.quota_bytes > 0) {
       if (quotaText) quotaText.textContent = `/ ${stats.quota_bytes_formatted}`;
-      if (progressFill) progressFill.style.width = `${Math.min(100, stats.used_percent || 0)}%`;
+      const usedPct = typeof stats.used_percent === 'number' ? stats.used_percent : 0;
+      if (progressFill) {
+        progressFill.style.width = `${Math.min(100, Math.max(0, usedPct))}%`;
+        progressFill.style.background = usedPct >= 90
+          ? '#EF4444'
+          : 'linear-gradient(90deg, var(--gold-accent), var(--primary-burgundy))';
+      }
     } else {
       if (quotaText) quotaText.textContent = '';
-      if (progressFill) progressFill.style.width = '100%';
+      if (progressFill) {
+        progressFill.style.width = '100%';
+        progressFill.style.background = 'linear-gradient(90deg, var(--gold-accent), var(--primary-burgundy))';
+      }
     }
 
-    if (objCountText) objCountText.textContent = `${stats.total_objects.toLocaleString()} objects`;
+    if (regionText) regionText.textContent = stats.region || 'ap-south-2';
+    if (objCountText) objCountText.textContent = `${(stats.total_objects || 0).toLocaleString()} objects`;
+    if (lastUpdatedText) lastUpdatedText.textContent = stats.last_refreshed ? `Updated ${formatCompactSidebarTime(stats.last_refreshed)}` : '';
     if (badge) {
-      badge.textContent = stats.total_objects.toLocaleString();
+      badge.textContent = (stats.total_objects || 0).toLocaleString();
       badge.style.display = 'inline-block';
     }
   } else {
@@ -3568,8 +3605,12 @@ function renderS3SidebarWidget(stats) {
     }
     if (usedText) usedText.textContent = 'Storage unavailable';
     if (quotaText) quotaText.textContent = '';
-    if (progressFill) progressFill.style.width = '0%';
+    if (progressFill) {
+      progressFill.style.width = '0%';
+      progressFill.style.background = 'rgba(255, 255, 255, 0.12)';
+    }
     if (objCountText) objCountText.textContent = 'Check credentials';
+    if (lastUpdatedText) lastUpdatedText.textContent = '';
   }
 }
 
@@ -3577,11 +3618,20 @@ function renderS3SidebarWidgetError(errMsg) {
   const pill = document.getElementById('sidebarS3StatusPill');
   const statusText = document.getElementById('sidebarS3StatusText');
   const usedText = document.getElementById('sidebarS3UsedText');
+  const quotaText = document.getElementById('sidebarS3QuotaText');
+  const progressFill = document.getElementById('sidebarS3ProgressFill');
+  const objCountText = document.getElementById('sidebarS3ObjectCountText');
+  const lastUpdatedText = document.getElementById('sidebarS3LastUpdatedText');
+
   if (pill) {
     pill.className = 'storage-status-pill error';
     if (statusText) statusText.textContent = 'Error';
   }
-  if (usedText) usedText.textContent = 'Unavailable';
+  if (usedText) usedText.textContent = 'Storage unavailable';
+  if (quotaText) quotaText.textContent = '';
+  if (progressFill) progressFill.style.width = '0%';
+  if (objCountText) objCountText.textContent = 'Error';
+  if (lastUpdatedText) lastUpdatedText.textContent = '';
 }
 
 function renderS3OverviewCards(stats) {

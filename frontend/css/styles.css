@@ -2224,7 +2224,8 @@ body {
 .storage-widget-footer-text {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  align-items: center;
+  font-size: 9.5px;
   color: #718096;
   font-family: var(--font-mono);
 }
