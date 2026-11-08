@@ -41,11 +41,24 @@ def init_db():
             ("delivered_at", "DATETIME"),
             ("bounced_at", "DATETIME"),
             ("failed_at", "DATETIME"),
+            ("first_opened_at", "DATETIME"),
+            ("last_opened_at", "DATETIME"),
+            ("open_count", "INTEGER DEFAULT 0"),
+            ("first_document_accessed_at", "DATETIME"),
+            ("last_document_accessed_at", "DATETIME"),
+            ("document_access_count", "INTEGER DEFAULT 0"),
+            ("document_download_count", "INTEGER DEFAULT 0"),
         ]
         with engine.begin() as conn:
             for col_name, col_type in new_cols:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE messaging_recipients ADD COLUMN {col_name} {col_type}"))
+
+    if "access_tokens" in inspector.get_table_names():
+        existing_tok_cols = {c["name"] for c in inspector.get_columns("access_tokens")}
+        if "recipient_id" not in existing_tok_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE access_tokens ADD COLUMN recipient_id VARCHAR(36)"))
 
     if "messaging_jobs" in inspector.get_table_names():
         existing_job_cols = {c["name"] for c in inspector.get_columns("messaging_jobs")}

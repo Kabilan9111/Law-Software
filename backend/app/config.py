@@ -58,9 +58,9 @@ class Settings:
         self.MAX_PAGES_LIMIT = int(os.getenv("MAX_PAGES_LIMIT", "5000"))
 
         # Messaging Providers: Brevo (Email)
-        self.BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
-        self.BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL", "notifications@lexflow.legal")
-        self.BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
+        self._brevo_api_key = os.getenv("BREVO_API_KEY", "")
+        self._brevo_sender_email = os.getenv("BREVO_SENDER_EMAIL", "notifications@lexflow.legal")
+        self._brevo_sender_name = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
         self.BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
         self.EMAIL_MAX_ATTACHMENT_SIZE_MB = int(os.getenv("EMAIL_MAX_ATTACHMENT_SIZE_MB", "10"))
         self.REQUIRE_CASE_PDF_DELIVERY = os.getenv("REQUIRE_CASE_PDF_DELIVERY", "false").lower() in ("true", "1", "yes")
@@ -75,6 +75,34 @@ class Settings:
         # Background Worker Tuning
         self.MESSAGING_BATCH_SIZE = int(os.getenv("MESSAGING_BATCH_SIZE", "25"))
         self.MESSAGING_BATCH_DELAY_SECONDS = float(os.getenv("MESSAGING_BATCH_DELAY_SECONDS", "0.2"))
+
+    def reload_env(self):
+        """Forces reloading of .env into os.environ."""
+        load_dotenv(self.PROJECT_ROOT / ".env", override=True)
+
+    @property
+    def BREVO_API_KEY(self) -> str:
+        return os.getenv("BREVO_API_KEY", getattr(self, "_brevo_api_key", ""))
+
+    @BREVO_API_KEY.setter
+    def BREVO_API_KEY(self, value: str):
+        self._brevo_api_key = value
+
+    @property
+    def BREVO_SENDER_EMAIL(self) -> str:
+        return os.getenv("BREVO_SENDER_EMAIL", getattr(self, "_brevo_sender_email", "notifications@lexflow.legal"))
+
+    @BREVO_SENDER_EMAIL.setter
+    def BREVO_SENDER_EMAIL(self, value: str):
+        self._brevo_sender_email = value
+
+    @property
+    def BREVO_SENDER_NAME(self) -> str:
+        return os.getenv("BREVO_SENDER_NAME", getattr(self, "_brevo_sender_name", "LexFlow Legal Office"))
+
+    @BREVO_SENDER_NAME.setter
+    def BREVO_SENDER_NAME(self, value: str):
+        self._brevo_sender_name = value
 
     @property
     def S3_STORAGE_QUOTA_BYTES(self):

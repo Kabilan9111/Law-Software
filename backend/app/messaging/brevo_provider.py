@@ -16,6 +16,8 @@ class BrevoEmailProvider:
         sender_email: Optional[str] = None,
         sender_name: Optional[str] = None
     ):
+        if not api_key:
+            settings.reload_env()
         self.api_key = (api_key or settings.BREVO_API_KEY or "").strip()
         self.sender_email = (sender_email or settings.BREVO_SENDER_EMAIL or "notifications@lexflow.legal").strip()
         self.sender_name = (sender_name or settings.BREVO_SENDER_NAME or "LexFlow Legal Office").strip()
@@ -122,12 +124,13 @@ class BrevoEmailProvider:
                     }
                 elif response.status_code in (401, 403):
                     # Authentication / Permission issue
-                    logger.error(f"Brevo auth failure ({response.status_code}): {response.text}")
+                    brevo_detail = response.text.strip()
+                    logger.error(f"Brevo auth failure ({response.status_code}): {brevo_detail}")
                     return {
                         "success": False,
                         "status": "failed",
                         "message_id": None,
-                        "error_message": f"Brevo authentication failure ({response.status_code}): Invalid or unapproved API key.",
+                        "error_message": f"Brevo authentication failure ({response.status_code}): {brevo_detail or 'Invalid or unapproved API key.'}",
                         "retryable": False,
                         "is_simulated": False
                     }

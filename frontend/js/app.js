@@ -1397,6 +1397,7 @@ let jobsEmailPollingTimer = null;
 let activeRecipientHistoryId = null;
 
 async function loadJobsHistory() {
+  fetch('/api/messaging/tracking/sync').catch(() => {});
   const container = document.getElementById('jobsEmailGroupsContainer');
   if (container && (!jobsEmailAllRecords || jobsEmailAllRecords.length === 0)) {
     container.innerHTML = `<div class="eit-loading">Loading email intelligence data...</div>`;
@@ -1606,11 +1607,12 @@ function renderJobsEmailGroups(records) {
 
 function _renderEmailOpenCell(r) {
   if (r.email_opened) {
-    const openInfo = formatLocalDateTime(r.email_opened_at);
+    const openInfo = formatLocalDateTime(r.email_opened_at || r.first_opened_at || r.last_opened_at);
+    const count = r.open_count || 1;
     return `
       <div>
         <span class="eit-ind-pill eit-pill-yes" title="Email opened at ${openInfo.fullStr}">
-          <span style="font-weight:700;">✓ Opened</span>
+          <span style="font-weight:700;">✓ Opened${count > 1 ? ` (${count}×)` : ''}</span>
         </span>
         <div class="vault-time-exact" style="font-size:11px;margin-top:2px;color:#047857;font-weight:600;">
           ${openInfo.timeStr} <span style="font-size:10px;color:var(--text-secondary);font-weight:normal;">(${openInfo.dateStr})</span>
@@ -1848,14 +1850,17 @@ async function openRecipientHistory(recipientId, isSilent = false) {
     });
 
     const typeConfig = {
-      'sent':              { dot: 'sent',      label: 'Sent', icon: '&#8679;' },
-      'accepted':          { dot: 'sent',      label: 'Accepted by Provider', icon: '&#10003;' },
-      'delivered':         { dot: 'delivered', label: 'Delivered', icon: '&#9745;' },
-      'failed':            { dot: 'failed',    label: 'Failed', icon: '&#10005;' },
-      'bounced':           { dot: 'bounced',   label: 'Bounced', icon: '&#8635;' },
-      'email_opened':      { dot: 'opened',    label: 'Email Opened (Pixel Loaded)', icon: '&#128065;' },
-      'DOCUMENT_ACCESS':   { dot: 'doc',       label: 'Document Opened', icon: '&#128206;' },
-      'DOCUMENT_DOWNLOAD': { dot: 'download',  label: 'Document Downloaded', icon: '&#8615;' },
+      'sent':                { dot: 'sent',      label: 'Sent', icon: '&#8679;' },
+      'accepted':            { dot: 'sent',      label: 'Accepted by Provider', icon: '&#10003;' },
+      'delivered':           { dot: 'delivered', label: 'Delivered', icon: '&#9745;' },
+      'failed':              { dot: 'failed',    label: 'Failed', icon: '&#10005;' },
+      'bounced':             { dot: 'bounced',   label: 'Bounced', icon: '&#8635;' },
+      'email_opened':        { dot: 'opened',    label: 'Email Opened', icon: '&#128065;' },
+      'email_clicked':       { dot: 'opened',    label: 'Email Link Clicked', icon: '&#128279;' },
+      'document_viewed':     { dot: 'doc',       label: 'Document Viewer Session', icon: '&#128206;' },
+      'document_downloaded': { dot: 'download',  label: 'Document Downloaded', icon: '&#8615;' },
+      'DOCUMENT_ACCESS':     { dot: 'doc',       label: 'Document Opened', icon: '&#128206;' },
+      'DOCUMENT_DOWNLOAD':   { dot: 'download',  label: 'Document Downloaded', icon: '&#8615;' },
     };
 
     let timelineHtml = '';
@@ -3257,6 +3262,7 @@ const trackingState = {
 };
 
 async function loadEmailTrackingClients(page = 1) {
+  fetch('/api/messaging/tracking/sync').catch(() => {});
   trackingState.page = Math.max(1, page);
   const searchInput = document.getElementById('trackingSearchInput');
   const statusFilter = document.getElementById('trackingStatusFilter');
@@ -3315,20 +3321,61 @@ async function loadEmailTrackingClients(page = 1) {
 
       const statusBadge = `<span class="badge ${badgeClass}">${escapeHtml(st.toUpperCase())}</span>`;
 
+      // Open Signal
+      let openSignalHtml = '<span style="color:var(--text-muted); font-size:12px;">Not detected</span>';
+      if ((c.open_count && c.open_count > 0) || c.first_opened_at) {
+        openSignalHtml = `
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <span style="color:#047857; font-weight:700; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
+              <span style="width:7px; height:7px; border-radius:50%; background:#10B981;"></span>
+              Open signal detected (${c.open_count || 1})
+            </span>
+            <small style="color:var(--text-secondary); font-size:11px;">
+              ${formatISTDateTime(c.last_opened_at || c.first_opened_at)}
+            </small>
+          </div>
+        `;
+      }
+
+      // Document Activity
+      let docActivityHtml = '<span style="color:var(--text-muted); font-size:12px;">No document attached</span>';
+      if (c.latest_document_filename) {
+        const docViews = c.document_access_count || 0;
+        const docDownloads = c.document_download_count || 0;
+        if (docViews > 0 || docDownloads > 0 || c.first_document_accessed_at) {
+          docActivityHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span style="color:#1E40AF; font-weight:700; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
+                <span style="width:7px; height:7px; border-radius:50%; background:#3B82F6;"></span>
+                Document accessed
+              </span>
+              <small style="color:var(--text-secondary); font-size:11px;">
+                ${docViews} view(s) &bull; ${docDownloads} download(s)
+              </small>
+            </div>
+          `;
+        } else {
+          docActivityHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span style="color:var(--text-muted); font-size:12px;">No tracked access detected</span>
+              <small style="color:var(--text-secondary); font-size:11px; font-family:var(--font-mono);">${escapeHtml(c.latest_document_filename)}</small>
+            </div>
+          `;
+        }
+      }
+
       tr.innerHTML = `
         <td>
           <a href="#" style="font-weight:700; color:var(--primary-burgundy); text-decoration:none;" onclick="openClientTrackingModal('${escapeHtml(c.client_email)}'); return false;">
             ${escapeHtml(c.client_name || 'Client')}
           </a>
+          <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${c.total_emails_sent || 1} total email(s)</div>
         </td>
         <td><code>${escapeHtml(c.client_email)}</code></td>
-        <td>
-          <div style="font-weight:600; color:var(--navy-darkest);">${escapeHtml(c.latest_campaign_title || 'Legal Notification')}</div>
-          <small style="color:var(--text-secondary);">${c.total_emails_sent || 1} total email(s) dispatched</small>
-        </td>
         <td>${statusBadge}</td>
+        <td>${openSignalHtml}</td>
+        <td>${docActivityHtml}</td>
         <td><small>${formatISTDateTime(c.latest_submitted_at)}</small></td>
-        <td><small style="color:${c.latest_delivered_at ? '#047857' : 'inherit'}; font-weight:${c.latest_delivered_at ? '700' : 'normal'};">${formatISTDateTime(c.latest_delivered_at)}</small></td>
         <td>
           <button class="btn btn-secondary btn-sm" onclick="openClientTrackingModal('${escapeHtml(c.client_email)}')">
             Inspect History
@@ -3428,11 +3475,23 @@ async function openClientTrackingModal(clientEmail) {
       if (em.events && em.events.length) {
         em.events.forEach(ev => {
           const evType = (ev.event_type || 'event').toLowerCase();
+          const eventLabelMap = {
+            'email_opened': 'EMAIL OPEN SIGNAL DETECTED',
+            'document_viewed': 'DOCUMENT VIEWER SESSION',
+            'document_downloaded': 'DOCUMENT DOWNLOADED',
+            'delivered': 'CONFIRMED DELIVERY',
+            'sent': 'DISPATCHED TO BREVO',
+            'deferred': 'DELIVERY DEFERRED',
+            'bounced': 'EMAIL BOUNCED',
+            'failed': 'DELIVERY FAILED',
+            'queued': 'QUEUED IN SYSTEM'
+          };
+          const displayLabel = eventLabelMap[evType] || ev.event_type.replace(/_/g, ' ').toUpperCase();
           timelineItemsHtml += `
             <div class="tracking-timeline-item">
               <div class="tracking-timeline-dot ${escapeHtml(evType)}"></div>
               <div style="font-size:12px; font-weight:700; color:var(--navy-darkest);">
-                ${escapeHtml(ev.event_type.toUpperCase())}
+                ${escapeHtml(displayLabel)}
                 <span style="font-weight:normal; color:var(--text-secondary); margin-left:8px;">${formatISTDateTime(ev.event_timestamp)}</span>
               </div>
               ${ev.details ? `<div style="font-size:11.5px; color:#475569; margin-top:2px;">${escapeHtml(ev.details)}</div>` : ''}
@@ -3476,6 +3535,32 @@ async function openClientTrackingModal(clientEmail) {
           <div>
             <span style="color:var(--text-secondary); font-weight:600;">Mail Server Delivery:</span><br>
             <strong style="color:${em.delivered_at ? '#047857' : 'inherit'};">${formatISTDateTime(em.delivered_at)}</strong>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-top:10px; padding:12px 14px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:4px; font-size:12px;">
+          <div>
+            <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--text-secondary); margin-bottom:4px;">Email Open Telemetry</div>
+            <div style="font-weight:700; color:${(em.open_count && em.open_count > 0) || em.first_opened_at ? '#047857' : 'var(--text-muted)'}; display:flex; align-items:center; gap:6px;">
+              <span style="width:8px; height:8px; border-radius:50%; background:${(em.open_count && em.open_count > 0) || em.first_opened_at ? '#10B981' : '#CBD5E1'};"></span>
+              ${(em.open_count && em.open_count > 0) || em.first_opened_at ? `Open Signal Detected (${em.open_count || 1})` : 'Not detected'}
+            </div>
+            ${em.first_opened_at ? `<div style="font-size:11px; color:#64748B; margin-top:3px;">First detected: <strong>${formatISTDateTime(em.first_opened_at)}</strong></div>` : ''}
+            ${em.last_opened_at && em.last_opened_at !== em.first_opened_at ? `<div style="font-size:11px; color:#64748B;">Last detected: <strong>${formatISTDateTime(em.last_opened_at)}</strong></div>` : ''}
+          </div>
+          <div>
+            <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--text-secondary); margin-bottom:4px;">Document Access Telemetry</div>
+            <div style="font-weight:700; color:${(em.document_access_count > 0 || em.document_download_count > 0) ? '#1E40AF' : 'var(--text-muted)'}; display:flex; align-items:center; gap:6px;">
+              <span style="width:8px; height:8px; border-radius:50%; background:${(em.document_access_count > 0 || em.document_download_count > 0) ? '#3B82F6' : '#CBD5E1'};"></span>
+              ${(em.document_access_count > 0 || em.document_download_count > 0) ? 'Document Accessed' : (em.document_filename ? 'No tracked document access detected' : 'No document associated')}
+            </div>
+            ${em.document_filename ? `
+              <div style="font-size:11px; color:#64748B; margin-top:3px;">
+                Viewer Sessions: <strong>${em.document_access_count || 0}</strong> &bull; Downloads: <strong>${em.document_download_count || 0}</strong>
+              </div>
+              ${em.first_document_accessed_at ? `<div style="font-size:11px; color:#64748B;">First access: <strong>${formatISTDateTime(em.first_document_accessed_at)}</strong></div>` : ''}
+              ${em.last_document_accessed_at && em.last_document_accessed_at !== em.first_document_accessed_at ? `<div style="font-size:11px; color:#64748B;">Last access: <strong>${formatISTDateTime(em.last_document_accessed_at)}</strong></div>` : ''}
+            ` : ''}
           </div>
         </div>
 

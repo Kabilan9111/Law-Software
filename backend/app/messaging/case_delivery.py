@@ -453,23 +453,31 @@ def validate_and_prepare_case_attachment(
 def get_or_create_secure_document_link(
     db: Session,
     doc: Document,
-    expiry_hours: Optional[int] = None
+    expiry_hours: Optional[int] = None,
+    recipient_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Retrieves or generates an unguessable, cryptographically secure access link for the document.
+    Retrieves or generates an unguessable, cryptographically secure access link for the document,
+    scoped to an individual recipient if recipient_id is provided.
     """
     hours = expiry_hours if expiry_hours is not None else settings.DEFAULT_TOKEN_EXPIRY_HOURS
+    now = datetime.now(timezone.utc)
     
-    # Check for active non-expired token
-    active_tok = db.query(AccessToken).filter(
+    # Check for active non-expired token for this specific recipient (or generic if recipient_id is None)
+    query = db.query(AccessToken).filter(
         AccessToken.document_id == doc.id,
         AccessToken.is_active == True
-    ).order_by(desc(AccessToken.created_at)).first()
+    )
+    if recipient_id:
+        query = query.filter(AccessToken.recipient_id == recipient_id)
+    else:
+        query = query.filter(AccessToken.recipient_id.is_(None))
 
-    now = datetime.now(timezone.utc)
+    active_tok = query.order_by(desc(AccessToken.created_at)).first()
+
     exp = to_comparable_utc(active_tok.expires_at) if active_tok and active_tok.expires_at else None
     if not active_tok or (exp and exp <= now):
-        active_tok = create_document_token(db, doc.id, expiry_hours=hours)
+        active_tok = create_document_token(db, doc.id, expiry_hours=hours, recipient_id=recipient_id)
 
     urls = build_document_urls(active_tok.token)
     return {

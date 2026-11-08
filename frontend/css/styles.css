@@ -2108,9 +2108,9 @@ body {
 }
 
 /* Timeline dot types */
-.tracking-timeline-dot.opened   { background: #3B82F6; box-shadow: 0 0 0 2px #BFDBFE; }
-.tracking-timeline-dot.doc      { background: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
-.tracking-timeline-dot.download { background: #7C3AED; box-shadow: 0 0 0 2px #DDD6FE; }
+.tracking-timeline-dot.opened, .tracking-timeline-dot.email_opened   { background: #10B981; box-shadow: 0 0 0 2px #A7F3D0; }
+.tracking-timeline-dot.doc, .tracking-timeline-dot.document_viewed      { background: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
+.tracking-timeline-dot.download, .tracking-timeline-dot.document_downloaded { background: #7C3AED; box-shadow: 0 0 0 2px #DDD6FE; }
 
 .tracking-timeline-item {
   display: flex;

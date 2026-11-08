@@ -1,14 +1,19 @@
+import uuid
+import json
 import logging
+from datetime import timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import desc
 
 from backend.app.database import get_db
 from backend.app.config import settings
 from backend.app.storage import storage
 from backend.app.security import verify_access_token
 from backend.app.audit import record_audit_event
+from backend.app.models import AccessToken, MessagingRecipient, EmailDeliveryEvent, utc_now
 
 router = APIRouter(tags=["Document Access & Viewer"])
 logger = logging.getLogger("lexflow.viewer")
@@ -103,6 +108,83 @@ def access_document_by_token(
             "download": bool(download)
         }
     )
+
+    # Document Access Tracking for associated recipient
+    clean_token = token.split("?")[0].strip() if token else ""
+    token_record = db.query(AccessToken).filter(AccessToken.token == clean_token).first()
+    recipient = None
+    if token_record and token_record.recipient_id:
+        recipient = db.query(MessagingRecipient).filter(MessagingRecipient.id == token_record.recipient_id).first()
+
+    if recipient:
+        client_ip = request.client.host if request.client else None
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            client_ip = forwarded.split(",")[0].strip()
+        user_agent = request.headers.get("user-agent", "")
+        now_ts = utc_now()
+
+        if download:
+            evt = EmailDeliveryEvent(
+                id=str(uuid.uuid4()),
+                recipient_id=recipient.id,
+                job_id=recipient.job_id,
+                event_type="document_downloaded",
+                event_timestamp=now_ts,
+                provider_message_id=recipient.provider_message_id,
+                details=json.dumps({
+                    "source": "viewer",
+                    "action": "download",
+                    "document_id": doc.id,
+                    "filename": doc.filename,
+                    "client_ip": client_ip,
+                    "user_agent": user_agent
+                })
+            )
+            db.add(evt)
+            recipient.document_download_count = (recipient.document_download_count or 0) + 1
+            if not recipient.first_document_accessed_at:
+                recipient.first_document_accessed_at = now_ts
+            recipient.last_document_accessed_at = now_ts
+            db.commit()
+        else:
+            # Debounce raw iframe embed request if immediately following viewer HTML request (< 3s)
+            last_view = db.query(EmailDeliveryEvent).filter(
+                EmailDeliveryEvent.recipient_id == recipient.id,
+                EmailDeliveryEvent.event_type == "document_viewed"
+            ).order_by(desc(EmailDeliveryEvent.event_timestamp)).first()
+
+            should_record_view = True
+            if last_view and last_view.event_timestamp:
+                lv_ts = last_view.event_timestamp
+                if lv_ts.tzinfo is None:
+                    lv_ts = lv_ts.replace(tzinfo=timezone.utc)
+                if (now_ts - lv_ts).total_seconds() < 3.0:
+                    should_record_view = False
+
+            if should_record_view:
+                evt = EmailDeliveryEvent(
+                    id=str(uuid.uuid4()),
+                    recipient_id=recipient.id,
+                    job_id=recipient.job_id,
+                    event_type="document_viewed",
+                    event_timestamp=now_ts,
+                    provider_message_id=recipient.provider_message_id,
+                    details=json.dumps({
+                        "source": "viewer",
+                        "action": "view",
+                        "document_id": doc.id,
+                        "filename": doc.filename,
+                        "client_ip": client_ip,
+                        "user_agent": user_agent
+                    })
+                )
+                db.add(evt)
+                if not recipient.first_document_accessed_at:
+                    recipient.first_document_accessed_at = now_ts
+                recipient.last_document_accessed_at = now_ts
+                recipient.document_access_count = (recipient.document_access_count or 0) + 1
+                db.commit()
 
     # 1. Attachment download request
     if download:

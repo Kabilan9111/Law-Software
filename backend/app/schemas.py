@@ -377,6 +377,16 @@ class ClientTrackingSummary(BaseModel):
     latest_bounced_at: Optional[datetime] = None
     latest_failed_at: Optional[datetime] = None
     latest_updated_at: Optional[datetime] = None
+    latest_document_filename: Optional[str] = None
+    first_opened_at: Optional[datetime] = None
+    last_opened_at: Optional[datetime] = None
+    open_count: int = 0
+    open_status: str = "Not detected"
+    first_document_accessed_at: Optional[datetime] = None
+    last_document_accessed_at: Optional[datetime] = None
+    document_access_count: int = 0
+    document_download_count: int = 0
+    document_status: str = "No tracked document access detected"
 
 
 class ClientEmailRecord(BaseModel):
@@ -397,6 +407,15 @@ class ClientEmailRecord(BaseModel):
     document_id: Optional[str] = None
     document_filename: Optional[str] = None
     document_link: Optional[str] = None
+    first_opened_at: Optional[datetime] = None
+    last_opened_at: Optional[datetime] = None
+    open_count: int = 0
+    open_status: str = "Not detected"
+    first_document_accessed_at: Optional[datetime] = None
+    last_document_accessed_at: Optional[datetime] = None
+    document_access_count: int = 0
+    document_download_count: int = 0
+    document_status: str = "No tracked document access detected"
     events: List[EmailDeliveryEventResponse] = []
 
     model_config = ConfigDict(from_attributes=True)

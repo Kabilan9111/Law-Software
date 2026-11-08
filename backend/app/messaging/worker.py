@@ -132,7 +132,7 @@ def execute_messaging_job_sync(job_id: str):
 
                     # Inject tracking pixel for email-open detection
                     # Note: pixel fires when email client loads images — NOT proof of reading
-                    base_url = (getattr(settings, 'BASE_URL', None) or f"http://{settings.HOST}:{settings.PORT}").rstrip('/')
+                    base_url = (getattr(settings, 'PUBLIC_BASE_URL', None) or getattr(settings, 'BASE_URL', None) or f"http://{settings.HOST}:{settings.PORT}").rstrip('/')
                     pixel_url = f"{base_url}/api/messaging/pixel/{recipient.id}.gif"
                     html_content = html_content + (
                         f'<img src="{pixel_url}" width="1" height="1" alt="" '
@@ -171,7 +171,7 @@ def execute_messaging_job_sync(job_id: str):
                     if doc:
                         # Validate attachment and generate authorized secure link
                         try:
-                            link_info = get_or_create_secure_document_link(db, doc)
+                            link_info = get_or_create_secure_document_link(db, doc, recipient_id=recipient.id)
                             att_info = validate_and_prepare_case_attachment(doc, max_size_mb=settings.EMAIL_MAX_ATTACHMENT_SIZE_MB)
 
                             recipient.document_id = doc.id

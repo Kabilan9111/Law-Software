@@ -43,6 +43,7 @@ from backend.app.messaging.case_delivery import (
     inject_case_document_link,
     validate_and_prepare_case_attachment
 )
+from backend.app.messaging.brevo_sync import sync_brevo_events
 from backend.app.messaging.worker import (
     spawn_messaging_worker,
     request_job_cancellation
@@ -935,21 +936,13 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
             logger.info(f"Brevo webhook: No matching recipient found for message_id='{msg_id}', email='{email}'.")
             continue
 
-        # Prevent Duplicate Event Processing (Idempotency)
-        existing_event = db.query(EmailDeliveryEvent).filter(
-            EmailDeliveryEvent.recipient_id == recipient.id,
-            EmailDeliveryEvent.event_type == event_name
-        ).first()
-
-        if existing_event:
-            logger.info(f"Brevo webhook: Duplicate event '{event_name}' for recipient {recipient.id} ignored.")
-            continue
-
         # Map event to status and state transitions
         reason = item.get("reason") or item.get("description") or None
         mapped_status = recipient.status
+        mapped_event_type = event_name
 
         if event_name in ("delivered", "accepted_by_server"):
+            mapped_event_type = "delivered"
             mapped_status = "delivered"
             recipient.delivered_at = event_ts
             if recipient.status != "delivered":
@@ -958,19 +951,67 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                     job.delivered_count = (job.delivered_count or 0) + 1
 
         elif event_name in ("hard_bounce", "soft_bounce", "blocked", "spam"):
+            mapped_event_type = "bounced"
             mapped_status = "bounced"
             recipient.bounced_at = event_ts
             recipient.error_message = reason or f"Email bounced: {event_name}"
 
         elif event_name in ("error", "failed"):
+            mapped_event_type = "failed"
             mapped_status = "failed"
             recipient.failed_at = event_ts
             recipient.error_message = reason or "Brevo delivery failure"
 
-        elif event_name in ("sent", "request"):
+        elif event_name in ("sent", "requests", "request"):
+            mapped_event_type = "sent"
             mapped_status = "sent"
             if not recipient.accepted_at:
                 recipient.accepted_at = event_ts
+
+        elif event_name in ("opened", "unique_opened"):
+            mapped_event_type = "email_opened"
+            open_ts = event_ts or utc_now()
+            if not recipient.first_opened_at:
+                recipient.first_opened_at = open_ts
+            recipient.last_opened_at = open_ts
+            recipient.open_count = (recipient.open_count or 0) + 1
+            if recipient.status in ("pending", "sending", "accepted", "sent"):
+                mapped_status = "delivered"
+                if not recipient.delivered_at:
+                    recipient.delivered_at = open_ts
+
+        elif event_name in ("click", "clicks"):
+            mapped_event_type = "email_clicked"
+            click_ts = event_ts or utc_now()
+            if not recipient.first_opened_at:
+                recipient.first_opened_at = click_ts
+            if not recipient.last_opened_at:
+                recipient.last_opened_at = click_ts
+            if (recipient.open_count or 0) == 0:
+                recipient.open_count = 1
+            if recipient.status in ("pending", "sending", "accepted", "sent"):
+                mapped_status = "delivered"
+                if not recipient.delivered_at:
+                    recipient.delivered_at = click_ts
+
+        # Prevent Duplicate Event Processing (Idempotency within 5 seconds window)
+        recent_events = db.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == recipient.id,
+            EmailDeliveryEvent.event_type == mapped_event_type
+        ).all()
+
+        is_duplicate = False
+        for ex_ev in recent_events:
+            if ex_ev.event_timestamp and event_ts:
+                ex_ts = ex_ev.event_timestamp.replace(tzinfo=timezone.utc) if ex_ev.event_timestamp.tzinfo is None else ex_ev.event_timestamp
+                ev_ts_cmp = event_ts.replace(tzinfo=timezone.utc) if event_ts.tzinfo is None else event_ts
+                if abs((ex_ts - ev_ts_cmp).total_seconds()) < 5.0:
+                    is_duplicate = True
+                    break
+
+        if is_duplicate:
+            logger.info(f"Brevo webhook: Duplicate event '{mapped_event_type}' within 5s for recipient {recipient.id} ignored.")
+            continue
 
         # Out-of-order handling: Never downgrade an authoritative state
         curr_prio = STATUS_PRIORITY.get(recipient.status, 1)
@@ -982,14 +1023,17 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
 
         # Persist EmailDeliveryEvent record
         evt = EmailDeliveryEvent(
+            id=str(uuid.uuid4()),
             recipient_id=recipient.id,
             job_id=recipient.job_id,
-            event_type=event_name,
+            event_type=mapped_event_type,
             event_timestamp=event_ts,
             provider_message_id=msg_id or recipient.provider_message_id,
             details=json.dumps({
                 "event": event_name,
                 "reason": reason,
+                "link": item.get("link"),
+                "ip": item.get("ip"),
                 "provider": "brevo"
             })
         )
@@ -1004,6 +1048,19 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
 
 
 # --- 8. Feature 2: Email Tracking API Endpoints ---
+
+@router.post("/tracking/sync")
+@router.get("/tracking/sync")
+def sync_brevo_tracking_events(
+    email: Optional[str] = Query(None, description="Optional recipient email to target sync"),
+    db: Session = Depends(get_db)
+):
+    """
+    Pulls recent transactional email delivery and open events directly from Brevo API.
+    Reconciles genuine events into the local database idempotently.
+    """
+    return sync_brevo_events(db, limit=100, email=email)
+
 
 @router.get("/tracking/clients", response_model=PaginatedClientsTrackingResponse)
 def list_email_tracking_clients(
@@ -1060,6 +1117,14 @@ def list_email_tracking_clients(
             MessagingRecipient.bounced_at,
             MessagingRecipient.failed_at,
             MessagingRecipient.updated_at,
+            MessagingRecipient.document_filename,
+            MessagingRecipient.first_opened_at,
+            MessagingRecipient.last_opened_at,
+            MessagingRecipient.open_count,
+            MessagingRecipient.first_document_accessed_at,
+            MessagingRecipient.last_document_accessed_at,
+            MessagingRecipient.document_access_count,
+            MessagingRecipient.document_download_count,
             MessagingJob.title.label("job_title")
         )
         .join(
@@ -1079,6 +1144,11 @@ def list_email_tracking_clients(
     items = []
     for r in rows:
         client_name = r.normalized_name or r.raw_name or r.c_email
+        open_cnt = r.open_count or 0
+        has_open = open_cnt > 0 or r.first_opened_at is not None
+        doc_cnt = (r.document_access_count or 0) + (r.document_download_count or 0)
+        has_doc = doc_cnt > 0 or r.first_document_accessed_at is not None
+
         items.append(
             ClientTrackingSummary(
                 client_email=r.c_email,
@@ -1092,7 +1162,17 @@ def list_email_tracking_clients(
                 latest_delivered_at=r.delivered_at,
                 latest_bounced_at=r.bounced_at,
                 latest_failed_at=r.failed_at,
-                latest_updated_at=r.updated_at
+                latest_updated_at=r.updated_at,
+                latest_document_filename=r.document_filename,
+                first_opened_at=r.first_opened_at,
+                last_opened_at=r.last_opened_at,
+                open_count=open_cnt,
+                open_status="Open signal detected" if has_open else "Not detected",
+                first_document_accessed_at=r.first_document_accessed_at,
+                last_document_accessed_at=r.last_document_accessed_at,
+                document_access_count=r.document_access_count or 0,
+                document_download_count=r.document_download_count or 0,
+                document_status="Document accessed" if has_doc else "No tracked document access detected"
             )
         )
 
@@ -1161,6 +1241,11 @@ def get_client_tracking_detail(
                 for e in evts
             ]
 
+        open_cnt = r.open_count or 0
+        has_open = open_cnt > 0 or r.first_opened_at is not None
+        doc_cnt = (r.document_access_count or 0) + (r.document_download_count or 0)
+        has_doc = doc_cnt > 0 or r.first_document_accessed_at is not None
+
         email_records.append(
             ClientEmailRecord(
                 recipient_id=r.id,
@@ -1180,6 +1265,15 @@ def get_client_tracking_detail(
                 document_id=r.document_id,
                 document_filename=r.document_filename,
                 document_link=r.document_link,
+                first_opened_at=r.first_opened_at,
+                last_opened_at=r.last_opened_at,
+                open_count=open_cnt,
+                open_status="Open signal detected" if has_open else "Not detected",
+                first_document_accessed_at=r.first_document_accessed_at,
+                last_document_accessed_at=r.last_document_accessed_at,
+                document_access_count=r.document_access_count or 0,
+                document_download_count=r.document_download_count or 0,
+                document_status="Document accessed" if has_doc else "No tracked document access detected",
                 events=evts_resp
             )
         )
@@ -1252,30 +1346,16 @@ def get_batch_email_activity(
             if pe.recipient_id not in pixel_open_map and pe.event_timestamp:
                 pixel_open_map[pe.recipient_id] = pe.event_timestamp.isoformat()
 
-    # Batch-load document access/download counts for all document_ids present
-    doc_ids = list({r.document_id for r in recipients if r.document_id})
-    doc_access_map: dict = {}   # document_id -> {access_count, download_count, first_access}
-    if doc_ids:
-        access_rows = (
-            db.query(AuditLog.document_id, AuditLog.event_type, func.count(AuditLog.id))
-            .filter(
-                AuditLog.document_id.in_(doc_ids),
-                AuditLog.event_type.in_(["DOCUMENT_ACCESS", "DOCUMENT_DOWNLOAD"])
-            )
-            .group_by(AuditLog.document_id, AuditLog.event_type)
-            .all()
-        )
-        for did, etype, cnt in access_rows:
-            if did not in doc_access_map:
-                doc_access_map[did] = {"access_count": 0, "download_count": 0}
-            if etype == "DOCUMENT_ACCESS":
-                doc_access_map[did]["access_count"] = cnt
-            elif etype == "DOCUMENT_DOWNLOAD":
-                doc_access_map[did]["download_count"] = cnt
-
+    # Document tracking: strictly isolated per recipient (not globally via AuditLog document_id)
     items = []
     for r in recipients:
-        doc_info = doc_access_map.get(r.document_id, {}) if r.document_id else {}
+        doc_cnt = r.document_access_count or 0
+        dl_cnt = r.document_download_count or 0
+        has_doc_opened = doc_cnt > 0 or r.first_document_accessed_at is not None
+        has_doc_downloaded = dl_cnt > 0
+        has_email_opened = (r.open_count or 0) > 0 or r.first_opened_at is not None or (r.id in pixel_open_map)
+        email_opened_time = r.first_opened_at.isoformat() if r.first_opened_at else pixel_open_map.get(r.id)
+
         items.append({
             "id": r.id,
             "job_id": r.job_id,
@@ -1287,13 +1367,18 @@ def get_batch_email_activity(
             "document_id": r.document_id,
             "document_link": r.document_link,
             "docs_sent": 1 if r.document_filename else 0,
-            # Tracking indicators
-            "email_opened": r.id in pixel_open_map,
-            "email_opened_at": pixel_open_map.get(r.id),
-            "doc_opened": doc_info.get("access_count", 0) > 0,
-            "doc_downloaded": doc_info.get("download_count", 0) > 0,
-            "doc_access_count": doc_info.get("access_count", 0),
-            "doc_download_count": doc_info.get("download_count", 0),
+            # Tracking indicators strictly isolated per recipient
+            "email_opened": has_email_opened,
+            "email_opened_at": email_opened_time,
+            "open_count": r.open_count or (1 if has_email_opened else 0),
+            "first_opened_at": r.first_opened_at.isoformat() if r.first_opened_at else None,
+            "last_opened_at": r.last_opened_at.isoformat() if r.last_opened_at else None,
+            "doc_opened": has_doc_opened,
+            "doc_downloaded": has_doc_downloaded,
+            "doc_access_count": doc_cnt,
+            "doc_download_count": dl_cnt,
+            "first_document_accessed_at": r.first_document_accessed_at.isoformat() if r.first_document_accessed_at else None,
+            "last_document_accessed_at": r.last_document_accessed_at.isoformat() if r.last_document_accessed_at else None,
             # Timestamps
             "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
             "accepted_at": r.accepted_at.isoformat() if r.accepted_at else None,
@@ -1356,29 +1441,28 @@ def get_recipient_email_history(recipient_id: str, db: Session = Depends(get_db)
     pixel_events = [e for e in events if e.event_type == "email_opened"]
     delivery_events = [e for e in events if e.event_type != "email_opened"]
 
-    # Document access/download events from audit_logs
+    # Document access/download events from EmailDeliveryEvent (recipient-scoped)
     doc_events = []
-    doc_access_count = 0
-    doc_download_count = 0
-    if r.document_id:
-        doc_audit = (
-            db.query(AuditLog)
-            .filter(AuditLog.document_id == r.document_id)
-            .filter(AuditLog.event_type.in_(["DOCUMENT_ACCESS", "DOCUMENT_DOWNLOAD"]))
-            .order_by(AuditLog.timestamp.asc())
-            .all()
+    doc_access_count = r.document_access_count or 0
+    doc_download_count = r.document_download_count or 0
+
+    recipient_doc_evts = (
+        db.query(EmailDeliveryEvent)
+        .filter(
+            EmailDeliveryEvent.recipient_id == r.id,
+            EmailDeliveryEvent.event_type.in_(["document_viewed", "document_downloaded"])
         )
-        for a in doc_audit:
-            if a.event_type == "DOCUMENT_ACCESS":
-                doc_access_count += 1
-            elif a.event_type == "DOCUMENT_DOWNLOAD":
-                doc_download_count += 1
-            doc_events.append({
-                "event_type": a.event_type,
-                "timestamp": a.timestamp.isoformat() if a.timestamp else None,
-                "ip_address": a.ip_address,
-                "details": a.details,
-            })
+        .order_by(EmailDeliveryEvent.event_timestamp.asc())
+        .all()
+    )
+    for de in recipient_doc_evts:
+        doc_events.append({
+            "event_type": de.event_type,
+            "timestamp": de.event_timestamp.isoformat() if de.event_timestamp else None,
+            "ip_address": None,
+            "details": de.details,
+            "provider_message_id": de.provider_message_id
+        })
 
     return {
         "recipient_id": r.id,
@@ -1394,11 +1478,11 @@ def get_recipient_email_history(recipient_id: str, db: Session = Depends(get_db)
         "document_id": r.document_id,
         "document_filename": r.document_filename,
         "document_link": r.document_link,
-        # Tracking flags
-        "email_opened": len(pixel_events) > 0,
-        "email_opened_count": len(pixel_events),
-        "email_opened_at": pixel_events[0].event_timestamp.isoformat() if pixel_events else None,
-        "doc_opened": doc_access_count > 0,
+        # Tracking flags strictly per recipient
+        "email_opened": (r.open_count or 0) > 0 or len(pixel_events) > 0,
+        "email_opened_count": r.open_count or len(pixel_events),
+        "email_opened_at": r.first_opened_at.isoformat() if r.first_opened_at else (pixel_events[0].event_timestamp.isoformat() if pixel_events else None),
+        "doc_opened": doc_access_count > 0 or r.first_document_accessed_at is not None,
         "doc_access_count": doc_access_count,
         "doc_downloaded": doc_download_count > 0,
         "doc_download_count": doc_download_count,
@@ -1431,37 +1515,50 @@ def get_recipient_email_history(recipient_id: str, db: Session = Depends(get_db)
 
 
 @router.get("/pixel/{recipient_id}.gif")
+@router.get("/pixel/{recipient_id}.png")
+@router.get("/tracking/pixel/{recipient_id}.gif")
+@router.get("/tracking/pixel/{recipient_id}.png")
 async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depends(get_db)):
     """
     1x1 transparent GIF tracking pixel for email open detection.
-    Records an 'email_opened' event in email_delivery_events with exact timestamp,
-    client IP, user-agent, recipient and campaign association.
-    IMPORTANT: Pixel firing is recorded only when the pixel actually loads.
-    Unloaded pixels (e.g. privacy shields or blocked images) remain Not Opened.
+    Records genuine open events with exact UTC timestamp, client IP, user-agent,
+    and recipient association. Supports multiple opens with a 3-second debounce to handle
+    client image prefetchers and proxies without dropping legitimate repeated opens.
     """
     from fastapi.responses import Response as FastAPIResponse
     r = db.query(MessagingRecipient).filter(MessagingRecipient.id == recipient_id).first()
     if r:
-        # Prevent duplicate events from creating duplicate records
-        already = db.query(EmailDeliveryEvent).filter(
+        client_ip = request.client.host if request.client else None
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            client_ip = forwarded.split(",")[0].strip()
+        user_agent = request.headers.get("user-agent", "")
+        now_ts = utc_now()
+
+        # Debounce: avoid counting duplicate proxy/prefetch requests fired within 3 seconds
+        last_open = db.query(EmailDeliveryEvent).filter(
             EmailDeliveryEvent.recipient_id == recipient_id,
             EmailDeliveryEvent.event_type == "email_opened"
-        ).first()
-        if not already:
-            client_ip = request.client.host if request.client else None
-            # Check forwarded header if behind reverse proxy
-            forwarded = request.headers.get("x-forwarded-for")
-            if forwarded:
-                client_ip = forwarded.split(",")[0].strip()
-            user_agent = request.headers.get("user-agent", "")
+        ).order_by(desc(EmailDeliveryEvent.event_timestamp)).first()
 
+        should_record = True
+        if last_open and last_open.event_timestamp:
+            ts = last_open.event_timestamp
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if (now_ts - ts).total_seconds() < 3.0:
+                should_record = False
+
+        if should_record:
             evt = EmailDeliveryEvent(
+                id=str(uuid.uuid4()),
                 recipient_id=recipient_id,
                 job_id=r.job_id,
                 event_type="email_opened",
-                event_timestamp=utc_now(),
+                event_timestamp=now_ts,
                 provider_message_id=r.provider_message_id,
                 details=json.dumps({
+                    "source": "pixel",
                     "email": r.normalized_email or r.raw_email or "",
                     "campaign_id": r.job_id,
                     "client_ip": client_ip,
@@ -1470,6 +1567,14 @@ async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depe
                 })
             )
             db.add(evt)
+            if not r.first_opened_at:
+                r.first_opened_at = now_ts
+            r.last_opened_at = now_ts
+            r.open_count = (r.open_count or 0) + 1
+            if r.status in ("pending", "sending", "accepted", "sent"):
+                r.status = "delivered"
+                if not r.delivered_at:
+                    r.delivered_at = now_ts
             db.commit()
 
     # Minimal 1x1 transparent GIF bytes

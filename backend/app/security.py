@@ -12,9 +12,10 @@ def generate_secure_token(nbytes: int = 32) -> str:
 def create_document_token(
     db: Session,
     document_id: str,
-    expiry_hours: Optional[int] = None
+    expiry_hours: Optional[int] = None,
+    recipient_id: Optional[str] = None
 ) -> AccessToken:
-    """Creates a new unique secure access token for a document."""
+    """Creates a new unique secure access token for a document, optionally scoped to a recipient."""
     # Determine expiry
     hours = expiry_hours if expiry_hours is not None else settings.DEFAULT_TOKEN_EXPIRY_HOURS
     expires_at = None
@@ -24,6 +25,7 @@ def create_document_token(
     token_str = generate_secure_token(32)
     token_record = AccessToken(
         document_id=document_id,
+        recipient_id=recipient_id,
         token=token_str,
         is_active=True,
         expires_at=expires_at,
@@ -105,7 +107,7 @@ def revoke_tokens_for_document(db: Session, document_id: str, reason: str = "Rev
 
 def build_document_urls(token_str: str) -> Dict[str, str]:
     """Builds authorized URLs and clearly differentiates dev localhost from production URLs."""
-    base = settings.BASE_URL.rstrip('/')
+    base = (getattr(settings, "PUBLIC_BASE_URL", None) or settings.BASE_URL).rstrip('/')
     return {
         "view_url": f"{base}/d/{token_str}",
         "download_url": f"{base}/d/{token_str}?download=1",

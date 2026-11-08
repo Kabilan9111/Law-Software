@@ -84,6 +84,7 @@ class AccessToken(Base):
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     document_id = Column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    recipient_id = Column(String(36), ForeignKey("messaging_recipients.id", ondelete="SET NULL"), nullable=True, index=True)
     token = Column(String(128), unique=True, nullable=False, index=True)
     is_active = Column(Boolean, default=True, index=True)
     expires_at = Column(DateTime, nullable=True)
@@ -200,6 +201,15 @@ class MessagingRecipient(Base):
     delivered_at = Column(DateTime, nullable=True)
     bounced_at = Column(DateTime, nullable=True)
     failed_at = Column(DateTime, nullable=True)
+
+    # Email and Document Tracking Telemetry (UTC in database)
+    first_opened_at = Column(DateTime, nullable=True)
+    last_opened_at = Column(DateTime, nullable=True)
+    open_count = Column(Integer, default=0)
+    first_document_accessed_at = Column(DateTime, nullable=True)
+    last_document_accessed_at = Column(DateTime, nullable=True)
+    document_access_count = Column(Integer, default=0)
+    document_download_count = Column(Integer, default=0)
 
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
