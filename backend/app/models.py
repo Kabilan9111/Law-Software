@@ -235,3 +235,17 @@ class EmailDeliveryEvent(Base):
     recipient = relationship("MessagingRecipient", back_populates="events")
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    username = Column(String(100), unique=True, nullable=False, index=True)
+    hashed_password = Column(String(255), nullable=False)
+    role = Column(String(50), nullable=False, default="admin", index=True) # "admin" or "bank"
+    full_name = Column(String(150), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=utc_now)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+

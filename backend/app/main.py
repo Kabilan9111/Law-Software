@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from backend.app.config import settings
 from backend.app.database import init_db, SessionLocal
 from backend.app.routes import pdf_jobs, documents, viewer, messaging, storage_explorer
+from backend.app.auth import router as auth_router, extract_token_from_request, decode_access_token
 from backend.app.ocr_engine import is_tesseract_available
 from backend.app.messaging.templates_seed import seed_default_templates
 from backend.app.messaging.worker import recover_interrupted_jobs
@@ -57,11 +58,52 @@ app.add_middleware(
 )
 
 # Include Routers
+app.include_router(auth_router)
 app.include_router(pdf_jobs.router)
 app.include_router(documents.router)
 app.include_router(viewer.router)
 app.include_router(messaging.router)
 app.include_router(storage_explorer.router)
+
+# Role-Based Backend Access Control Middleware
+@app.middleware("http")
+async def role_access_middleware(request: Request, call_next):
+    token = extract_token_from_request(request)
+    if token:
+        payload = decode_access_token(token)
+        if payload and payload.get("role") == "bank":
+            path = request.url.path
+            method = request.method
+            
+            # Enforce that Bank users cannot access Admin modules or APIs
+            is_admin_only = False
+            if path.startswith("/api/pdf-jobs"):
+                is_admin_only = True
+            elif path.startswith("/api/documents") and not path.startswith("/api/documents/public"):
+                is_admin_only = True
+            elif path.startswith("/api/storage"):
+                is_admin_only = True
+            elif path.startswith("/api/audit"):
+                is_admin_only = True
+            elif (
+                path.startswith("/api/messaging/upload") or
+                path.startswith("/api/messaging/validate") or
+                path.startswith("/api/messaging/templates")
+            ):
+                is_admin_only = True
+            elif path == "/api/messaging/jobs" and method == "POST":
+                is_admin_only = True
+            elif path.startswith("/api/jobs") and method in ("POST", "PUT", "DELETE"):
+                is_admin_only = True
+
+            if is_admin_only:
+                logger.warning(f"Bank role blocked from Admin API: {method} {path}")
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Access denied: Bank users cannot access Admin modules or APIs."}
+                )
+
+    return await call_next(request)
 
 
 # Health & Diagnostics
@@ -95,19 +137,42 @@ if (frontend_dir / "css").exists():
     app.mount("/css", StaticFiles(directory=str(frontend_dir / "css")), name="css")
 if (frontend_dir / "js").exists():
     app.mount("/js", StaticFiles(directory=str(frontend_dir / "js")), name="js")
+if (frontend_dir / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(frontend_dir / "assets")), name="assets")
 
 # Mount demo_samples for convenient testing of client spreadsheet
 demo_samples_dir = settings.PROJECT_ROOT / "demo_samples"
 if demo_samples_dir.exists():
     app.mount("/demo_samples", StaticFiles(directory=str(demo_samples_dir)), name="demo_samples")
 
-# Serve Index HTML
+# Primary Application Entry Point: Premium Login Page FIRST
 @app.get("/")
-def serve_index():
-    index_file = frontend_dir / "index.html"
-    if index_file.exists():
-        return FileResponse(str(index_file))
+@app.get("/login")
+@app.get("/login.html")
+def serve_login():
+    login_file = frontend_dir / "login.html"
+    if login_file.exists():
+        return FileResponse(str(login_file))
     return JSONResponse(
-        content={"message": "LexFlow API is running. Frontend index.html not yet deployed."},
+        content={"message": "LexFlow Login frontend not yet deployed."},
+        status_code=404
+    )
+
+# Preserved Dashboard Application (Gated with Session Verification)
+@app.get("/dashboard")
+@app.get("/dashboard.html")
+@app.get("/index.html")
+def serve_dashboard(request: Request):
+    token = extract_token_from_request(request)
+    payload = decode_access_token(token) if token else None
+    if not payload:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url="/", status_code=302)
+
+    dashboard_file = frontend_dir / "index.html"
+    if dashboard_file.exists():
+        return FileResponse(str(dashboard_file))
+    return JSONResponse(
+        content={"message": "LexFlow API is running. Frontend dashboard not yet deployed."},
         status_code=200
     )

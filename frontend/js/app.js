@@ -35,6 +35,7 @@ const state = {
 // --- DOM Ready Initialization ---
 document.addEventListener('DOMContentLoaded', () => {
   initNavigation();
+  initRoleVisibility();
   initUploadDropzone();
   initReviewEvents();
   initMessagingDropzone();
@@ -77,6 +78,98 @@ function initNavigation() {
     });
   });
 }
+
+// --- Authenticated Fetch Interceptor ---
+const originalFetch = window.fetch;
+window.fetch = function(...args) {
+  let [resource, config] = args;
+  const token = sessionStorage.getItem('lexflow_token');
+  if (token && typeof resource === 'string' && resource.startsWith('/api')) {
+    config = config || {};
+    config.headers = config.headers || {};
+    if (config.headers instanceof Headers) {
+      if (!config.headers.has('Authorization')) {
+        config.headers.set('Authorization', `Bearer ${token}`);
+      }
+    } else if (Array.isArray(config.headers)) {
+      config.headers.push(['Authorization', `Bearer ${token}`]);
+    } else {
+      if (!config.headers['Authorization']) {
+        config.headers['Authorization'] = `Bearer ${token}`;
+      }
+    }
+  }
+  return originalFetch.call(this, resource, config);
+};
+
+// --- Role-Based Access Scoping (Admin vs Bank) ---
+async function initRoleVisibility() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const roleFromUrl = urlParams.get('role');
+  
+  // Verify authenticated identity from backend
+  let user = null;
+  try {
+    const res = await fetch('/api/auth/me');
+    if (res.ok) {
+      const data = await res.json();
+      user = data.user;
+    }
+  } catch (e) {
+    console.debug('Session check bypassed:', e);
+  }
+
+  // Determine active role
+  const role = (roleFromUrl || (user && user.role) || sessionStorage.getItem('lexflow_role') || 'admin').toLowerCase();
+  state.userRole = role;
+
+  // Update User Session in sidebar
+  const avatarEl = document.getElementById('userAvatarText');
+  const nameEl = document.getElementById('userNameText');
+  const roleEl = document.getElementById('userRoleText');
+  if (avatarEl) avatarEl.textContent = (role === 'bank' ? 'B' : 'A');
+  if (nameEl) nameEl.textContent = (user && user.full_name) ? user.full_name : (role === 'bank' ? 'Bank Officer' : 'Administrator');
+  if (roleEl) roleEl.textContent = (role === 'bank' ? 'Bank Access' : 'Administrator');
+
+  if (role === 'bank') {
+    // Bank Role: Restricted exclusively to Email Tracking & Batch Processing Jobs
+    const restrictedTabs = ['splitter', 'vault', 'messaging', 'audit', 'storage'];
+    restrictedTabs.forEach(tab => {
+      const navItem = document.querySelector(`.nav-item[data-tab="${tab}"]`);
+      if (navItem) navItem.style.display = 'none';
+      const section = document.getElementById(`tab-${tab}`);
+      if (section) section.style.display = 'none';
+    });
+
+    // Hide S3 storage widget for Bank role
+    const storageWidget = document.getElementById('sidebarStorageWidget');
+    if (storageWidget) storageWidget.style.display = 'none';
+
+    // Hide section headers that have no visible items for Bank
+    const navLabels = document.querySelectorAll('.sidebar-nav .nav-label');
+    if (navLabels.length >= 3) {
+      navLabels[1].style.display = 'none'; // Security & Compliance
+      navLabels[2].style.display = 'none'; // Cloud Infrastructure
+    }
+
+    // Default view for Bank is Email Tracking
+    if (restrictedTabs.includes(state.currentTab)) {
+      switchTab('tracking');
+    }
+  }
+}
+
+// Global Sign Out handler
+async function handleSignOut() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST' });
+  } catch (e) {}
+  sessionStorage.removeItem('lexflow_token');
+  sessionStorage.removeItem('lexflow_role');
+  sessionStorage.removeItem('lexflow_user');
+  window.location.href = '/';
+}
+window.handleSignOut = handleSignOut;
 
 function switchTab(tab) {
   state.currentTab = tab;

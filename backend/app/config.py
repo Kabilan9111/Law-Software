@@ -52,6 +52,14 @@ class Settings:
         # Security & Expiration
         self.SECRET_KEY = os.getenv("SECRET_KEY", "lexflow-dev-secret-key-32-chars-minimum-length-needed")
         self.DEFAULT_TOKEN_EXPIRY_HOURS = int(os.getenv("DEFAULT_TOKEN_EXPIRY_HOURS", "72"))
+        self.JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+        self.JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
+
+        # Role-based Account Initialization (Configurable for Production)
+        self._admin_username = os.getenv("ADMIN_DEFAULT_USERNAME", "admin")
+        self._admin_password = os.getenv("ADMIN_DEFAULT_PASSWORD", "admin123")
+        self._bank_username = os.getenv("BANK_DEFAULT_USERNAME", "bank")
+        self._bank_password = os.getenv("BANK_DEFAULT_PASSWORD", "bank123")
 
         # Upload & Processing Limits
         self.MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "500"))
@@ -79,6 +87,38 @@ class Settings:
     def reload_env(self):
         """Forces reloading of .env into os.environ."""
         load_dotenv(self.PROJECT_ROOT / ".env", override=True)
+
+    @property
+    def ADMIN_DEFAULT_USERNAME(self) -> str:
+        return os.getenv("ADMIN_DEFAULT_USERNAME", getattr(self, "_admin_username", "admin"))
+
+    @ADMIN_DEFAULT_USERNAME.setter
+    def ADMIN_DEFAULT_USERNAME(self, val: str):
+        self._admin_username = val
+
+    @property
+    def ADMIN_DEFAULT_PASSWORD(self) -> str:
+        return os.getenv("ADMIN_DEFAULT_PASSWORD", getattr(self, "_admin_password", "admin123"))
+
+    @ADMIN_DEFAULT_PASSWORD.setter
+    def ADMIN_DEFAULT_PASSWORD(self, val: str):
+        self._admin_password = val
+
+    @property
+    def BANK_DEFAULT_USERNAME(self) -> str:
+        return os.getenv("BANK_DEFAULT_USERNAME", getattr(self, "_bank_username", "bank"))
+
+    @BANK_DEFAULT_USERNAME.setter
+    def BANK_DEFAULT_USERNAME(self, val: str):
+        self._bank_username = val
+
+    @property
+    def BANK_DEFAULT_PASSWORD(self) -> str:
+        return os.getenv("BANK_DEFAULT_PASSWORD", getattr(self, "_bank_password", "bank123"))
+
+    @BANK_DEFAULT_PASSWORD.setter
+    def BANK_DEFAULT_PASSWORD(self, val: str):
+        self._bank_password = val
 
     @property
     def BREVO_API_KEY(self) -> str:

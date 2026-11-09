@@ -66,4 +66,13 @@ def init_db():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE messaging_jobs ADD COLUMN require_case_pdf BOOLEAN DEFAULT 0"))
 
+    # Seed default Admin and Bank accounts with secure bcrypt hashes
+    from backend.app.auth import init_default_users
+    init_session = SessionLocal()
+    try:
+        init_default_users(init_session)
+    finally:
+        init_session.close()
+
+
 
