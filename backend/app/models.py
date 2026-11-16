@@ -248,4 +248,20 @@ class User(Base):
     last_login_at = Column(DateTime, nullable=True)
 
 
+class EmailSuppression(Base):
+    """
+    Suppression list to protect sender domain reputation:
+    Prevents sending to hard-bounced addresses, spam complainants, or unsubscription requests.
+    """
+    __tablename__ = "email_suppressions"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    reason = Column(String(50), nullable=False, index=True) # hard_bounce, spam_complaint, unsubscribed, manual_block
+    source = Column(String(50), default="brevo_webhook") # brevo_webhook, brevo_api_sync, manual
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+
+
 

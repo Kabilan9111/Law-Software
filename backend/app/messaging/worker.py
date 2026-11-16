@@ -1,5 +1,6 @@
 import json
 import time
+import random
 import logging
 import threading
 from datetime import datetime, timezone
@@ -10,6 +11,8 @@ from backend.app.models import MessagingJob, MessagingRecipient, EmailDeliveryEv
 from backend.app.config import settings
 from backend.app.messaging.brevo_provider import BrevoEmailProvider
 from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
+from backend.app.messaging.suppression import is_email_suppressed, add_email_suppression
+from backend.app.messaging.email_builder import build_legal_transactional_email
 from backend.app.messaging.case_delivery import (
     find_latest_case_document_for_client,
     validate_and_prepare_case_attachment,
@@ -122,22 +125,23 @@ def execute_messaging_job_sync(job_id: str):
                     to_name = recipient.normalized_name or "Valued Client"
                     subject = recipient.personalized_subject or "Notice Regarding Your Matter"
                     body = recipient.personalized_body or ""
-                    
-                    # Wrap body in clean HTML formatting
-                    html_content = (
-                        "<div style='font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1E293B;'>"
-                        + body.replace("\n\n", "</p><p>").replace("\n", "<br>")
-                        + "</div>"
-                    )
 
-                    # Inject tracking pixel for email-open detection
-                    # Note: pixel fires when email client loads images — NOT proof of reading
-                    base_url = (getattr(settings, 'PUBLIC_BASE_URL', None) or getattr(settings, 'BASE_URL', None) or f"http://{settings.HOST}:{settings.PORT}").rstrip('/')
-                    pixel_url = f"{base_url}/api/messaging/pixel/{recipient.id}.gif"
-                    html_content = html_content + (
-                        f'<img src="{pixel_url}" width="1" height="1" alt="" '
-                        f'style="display:none;border:0;outline:none;text-decoration:none;" />'
-                    )
+                    # Deliverability Protection: Check Suppression List (bounces, complaints, unsubscribed)
+                    is_suppressed, suppression_reason = is_email_suppressed(db, to_email)
+                    if is_suppressed:
+                        recipient.status = "skipped"
+                        recipient.skip_reason = f"Suppressed: Recipient previously {suppression_reason}"
+                        skipped_count += 1
+                        processed_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="skipped",
+                            event_timestamp=utc_now(),
+                            details=json.dumps({"reason": recipient.skip_reason, "email": to_email})
+                        )
+                        db.add(evt)
+                        continue
 
                     # Check if Case PDF delivery is required for this campaign/job
                     is_pdf_required = getattr(job, "require_case_pdf", False) or settings.REQUIRE_CASE_PDF_DELIVERY
@@ -165,8 +169,8 @@ def execute_messaging_job_sync(job_id: str):
                         continue
 
                     attachments_to_send = None
-                    html_with_link = html_content
-                    plain_with_link = body
+                    doc_filename = None
+                    view_url = None
 
                     if doc:
                         # Validate attachment and generate authorized secure link
@@ -177,15 +181,9 @@ def execute_messaging_job_sync(job_id: str):
                             recipient.document_id = doc.id
                             recipient.document_filename = doc.filename
                             recipient.document_link = link_info["view_url"]
+                            doc_filename = doc.filename
+                            view_url = link_info["view_url"]
                             attachments_to_send = [{"name": att_info["name"], "content": att_info["content"]}]
-
-                            # Inject secure link into email bodies
-                            html_with_link, plain_with_link = inject_case_document_link(
-                                html_body=html_content,
-                                plain_body=body,
-                                doc_filename=doc.filename,
-                                view_url=link_info["view_url"]
-                            )
                         except Exception as doc_err:
                             recipient.status = "failed"
                             recipient.failed_at = utc_now()
@@ -202,10 +200,27 @@ def execute_messaging_job_sync(job_id: str):
                             db.add(evt)
                             continue
 
+                    # Deliverability Safe Tracking Pixel URL (Debounced, no spam-trigger CSS)
+                    base_url = (getattr(settings, 'PUBLIC_BASE_URL', None) or getattr(settings, 'BASE_URL', None) or f"http://{settings.HOST}:{settings.PORT}").rstrip('/')
+                    pixel_url = f"{base_url}/api/messaging/pixel/{recipient.id}.gif"
+
+                    # Build high-deliverability, responsive XHTML email content and clean plain-text alternative
+                    html_content, text_content = build_legal_transactional_email(
+                        subject=subject,
+                        body_text=body,
+                        client_name=to_name,
+                        doc_filename=doc_filename,
+                        view_url=view_url,
+                        pixel_url=pixel_url,
+                        firm_name=getattr(settings, "LEGAL_FIRM_NAME", "GGS Associates"),
+                        firm_address=getattr(settings, "LEGAL_FIRM_ADDRESS", "Chambers of GGS Associates, High Court Complex"),
+                        support_email=getattr(settings, "BREVO_REPLY_TO_EMAIL", "") or getattr(settings, "BREVO_SENDER_EMAIL", "")
+                    )
+
                     # Record submission timestamp
                     recipient.submitted_at = utc_now()
 
-                    # Bounded retry logic for temporary rate limits or network glitches
+                    # Exponential backoff with jitter for temporary rate limits or network issues
                     max_retries = 2
                     res = None
                     for attempt in range(max_retries + 1):
@@ -213,13 +228,50 @@ def execute_messaging_job_sync(job_id: str):
                             to_email=to_email,
                             to_name=to_name,
                             subject=subject,
-                            html_content=html_with_link,
-                            text_content=plain_with_link,
+                            html_content=html_content,
+                            text_content=text_content,
                             attachments=attachments_to_send
                         )
                         if res["success"] or not res.get("retryable", False) or attempt == max_retries:
                             break
-                        time.sleep(0.5 * (attempt + 1)) # Bounded backoff
+                        backoff = (0.5 * (2 ** attempt)) + random.uniform(0.1, 0.3)
+                        time.sleep(backoff)
+
+                    if res and res["success"]:
+                        recipient.status = res.get("status") or "accepted" # 'accepted' / 'sent'
+                        recipient.accepted_at = utc_now()
+                        recipient.provider_message_id = res.get("message_id")
+                        accepted_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="sent",
+                            event_timestamp=utc_now(),
+                            provider_message_id=res.get("message_id"),
+                            details=json.dumps({
+                                "provider": "brevo",
+                                "message_id": res.get("message_id"),
+                                "document_filename": doc.filename if doc else None,
+                                "document_link": view_url
+                            })
+                        )
+                        db.add(evt)
+                    else:
+                        recipient.status = "failed"
+                        recipient.failed_at = utc_now()
+                        recipient.error_message = res.get("error_message") if res else "Unknown dispatch error"
+                        failed_count += 1
+                        evt = EmailDeliveryEvent(
+                            recipient_id=recipient.id,
+                            job_id=job.id,
+                            event_type="failed",
+                            event_timestamp=utc_now(),
+                            details=json.dumps({"error": recipient.error_message})
+                        )
+                        db.add(evt)
+                        # If Brevo returned an explicit invalid email error, automatically suppress it
+                        if recipient.error_message and any(k in recipient.error_message.lower() for k in ["invalid email", "invalid_parameter", "not a valid"]):
+                            add_email_suppression(db, to_email, reason="invalid_address", source="brevo_api_dispatch", details=recipient.error_message)
 
                     if res and res["success"]:
                         recipient.status = res.get("status") or "accepted" # 'accepted' / 'sent'

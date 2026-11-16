@@ -44,6 +44,12 @@ from backend.app.messaging.case_delivery import (
     validate_and_prepare_case_attachment
 )
 from backend.app.messaging.brevo_sync import sync_brevo_events
+from backend.app.messaging.suppression import (
+    add_email_suppression,
+    is_email_suppressed,
+    remove_email_suppression,
+    list_suppressed_emails
+)
 from backend.app.messaging.worker import (
     spawn_messaging_worker,
     request_job_cancellation
@@ -950,11 +956,20 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                 if job:
                     job.delivered_count = (job.delivered_count or 0) + 1
 
-        elif event_name in ("hard_bounce", "soft_bounce", "blocked", "spam"):
+        elif event_name in ("hard_bounce", "soft_bounce", "blocked", "spam", "unsubscribed"):
             mapped_event_type = "bounced"
             mapped_status = "bounced"
             recipient.bounced_at = event_ts
             recipient.error_message = reason or f"Email bounced: {event_name}"
+            # Automatically suppress permanently unsendable addresses to protect domain reputation
+            if event_name in ("hard_bounce", "blocked", "spam", "unsubscribed"):
+                add_email_suppression(
+                    db,
+                    recipient.normalized_email or email,
+                    reason=event_name,
+                    source="brevo_webhook",
+                    details=reason
+                )
 
         elif event_name in ("error", "failed"):
             mapped_event_type = "failed"
@@ -1594,23 +1609,73 @@ async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depe
     )
 
 
-# --- 10. Provider Readiness Status ---
+# --- 10. Deliverability & Suppression Management ---
+
+@router.get("/suppressions")
+def get_suppressions(limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db)):
+    """
+    Returns the list of suppressed email addresses (hard bounces, spam complaints, unsubscribes)
+    to prevent damaging sender domain reputation.
+    """
+    return {
+        "success": True,
+        "suppressions": list_suppressed_emails(db, limit=limit)
+    }
+
+
+@router.post("/suppressions")
+async def add_suppression(request: Request, db: Session = Depends(get_db)):
+    """
+    Manually add an email to the suppression list.
+    """
+    data = await request.json()
+    email = data.get("email")
+    reason = data.get("reason", "manual_block")
+    details = data.get("details", "Manually added via API")
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required.")
+    success = add_email_suppression(db, email, reason=reason, source="manual", details=details)
+    return {"success": success, "email": email, "reason": reason}
+
+
+@router.delete("/suppressions/{email:path}")
+def delete_suppression(email: str, db: Session = Depends(get_db)):
+    """
+    Remove an email from the suppression list (e.g. after verifying recipient address is valid).
+    """
+    removed = remove_email_suppression(db, email)
+    return {"success": removed, "email": email}
+
+
+# --- 11. Provider Readiness & Deliverability Status ---
 
 @router.get("/providers/status")
 def get_providers_status():
     """
-    Returns non-sensitive readiness and configuration status for Brevo Email and Twilio WhatsApp.
+    Returns non-sensitive readiness, deliverability, and configuration status for Brevo Email and Twilio WhatsApp.
     Security: Strictly prevents leaking API keys or tokens.
     """
     brevo = BrevoEmailProvider()
     twilio = TwilioWhatsAppProvider()
 
+    sender_email = brevo.sender_email if brevo.is_configured() else (settings.BREVO_SENDER_EMAIL or "")
+    is_free_webmail = any(sender_email.lower().endswith(dom) for dom in ["@gmail.com", "@yahoo.com", "@hotmail.com", "@outlook.com", "@aol.com"])
+
     return {
         "email": {
             "provider": "Brevo",
             "configured": brevo.is_configured(),
-            "sender_email": brevo.sender_email if brevo.is_configured() else (settings.BREVO_SENDER_EMAIL or None),
+            "sender_email": sender_email or None,
             "sender_name": brevo.sender_name if brevo.is_configured() else (settings.BREVO_SENDER_NAME or None),
+            "reply_to_email": brevo.reply_to_email or None,
+            "is_webmail_sender": is_free_webmail,
+            "deliverability_advisory": (
+                "CRITICAL: Sender address is using a free webmail domain (@gmail.com). "
+                "Major email providers (Gmail, Outlook, Yahoo) enforce DMARC and require custom domain SPF/DKIM authentication. "
+                "Emails sent from free webmail addresses through Brevo are rewritten to shared relay subdomains and will frequently land in Spam. "
+                "Transition to a verified custom domain (e.g. notices@yourfirm.com) for production Primary Inbox deliverability."
+                if is_free_webmail else "Custom domain detected. Ensure SPF, DKIM, and DMARC DNS records are active in Brevo dashboard."
+            )
         },
         "whatsapp": {
             "provider": "Twilio",

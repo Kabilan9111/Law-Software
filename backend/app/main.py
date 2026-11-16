@@ -1,3 +1,5 @@
+import os
+os.environ["DISABLE_SQLALCHEMY_CEXT"] = "1"
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path

@@ -14,13 +14,17 @@ class BrevoEmailProvider:
         self,
         api_key: Optional[str] = None,
         sender_email: Optional[str] = None,
-        sender_name: Optional[str] = None
+        sender_name: Optional[str] = None,
+        reply_to_email: Optional[str] = None,
+        reply_to_name: Optional[str] = None
     ):
         if not api_key:
             settings.reload_env()
         self.api_key = (api_key or settings.BREVO_API_KEY or "").strip()
         self.sender_email = (sender_email or settings.BREVO_SENDER_EMAIL or "notifications@lexflow.legal").strip()
         self.sender_name = (sender_name or settings.BREVO_SENDER_NAME or "LexFlow Legal Office").strip()
+        self.reply_to_email = (reply_to_email or getattr(settings, "BREVO_REPLY_TO_EMAIL", "") or "").strip()
+        self.reply_to_name = (reply_to_name or getattr(settings, "BREVO_REPLY_TO_NAME", "") or self.sender_name).strip()
 
     def is_configured(self) -> bool:
         """Checks if a valid, non-placeholder Brevo API key is present."""
@@ -38,10 +42,13 @@ class BrevoEmailProvider:
         subject: str,
         html_content: str,
         text_content: Optional[str] = None,
-        attachments: Optional[List[Dict[str, str]]] = None
+        attachments: Optional[List[Dict[str, str]]] = None,
+        custom_headers: Optional[Dict[str, str]] = None,
+        tags: Optional[List[str]] = None,
+        reply_to: Optional[Dict[str, str]] = None
     ) -> Dict[str, Any]:
         """
-        Dispatches a transactional email through Brevo API.
+        Dispatches a transactional email through Brevo API with RFC-compliant deliverability headers.
         Returns a dict: {
             "success": bool,
             "status": "accepted" | "failed",
@@ -69,7 +76,16 @@ class BrevoEmailProvider:
             "content-type": "application/json"
         }
 
-        payload = {
+        # RFC Compliance and Deliverability Headers
+        email_headers = {
+            "X-Mailer": "LexFlow Legal Management Platform",
+            "Auto-Submitted": "auto-generated",
+            "X-Auto-Response-Suppress": "OOF, AutoReply"
+        }
+        if custom_headers:
+            email_headers.update(custom_headers)
+
+        payload: Dict[str, Any] = {
             "sender": {
                 "name": self.sender_name,
                 "email": self.sender_email
@@ -81,8 +97,21 @@ class BrevoEmailProvider:
                 }
             ],
             "subject": subject,
-            "htmlContent": html_content
+            "htmlContent": html_content,
+            "headers": email_headers,
+            "tags": tags or ["lexflow-legal-notice"]
         }
+
+        # Handle Reply-To
+        effective_reply_to = reply_to
+        if not effective_reply_to and self.reply_to_email:
+            effective_reply_to = {
+                "email": self.reply_to_email,
+                "name": self.reply_to_name
+            }
+        if effective_reply_to and effective_reply_to.get("email"):
+            payload["replyTo"] = effective_reply_to
+
         if text_content:
             payload["textContent"] = text_content
         if attachments:

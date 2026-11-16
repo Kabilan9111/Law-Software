@@ -69,6 +69,11 @@ class Settings:
         self._brevo_api_key = os.getenv("BREVO_API_KEY", "")
         self._brevo_sender_email = os.getenv("BREVO_SENDER_EMAIL", "notifications@lexflow.legal")
         self._brevo_sender_name = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
+        self._brevo_reply_to_email = os.getenv("BREVO_REPLY_TO_EMAIL", "")
+        self._brevo_reply_to_name = os.getenv("BREVO_REPLY_TO_NAME", "")
+        self._public_base_url = os.getenv("PUBLIC_BASE_URL", "")
+        self.LEGAL_FIRM_NAME = os.getenv("LEGAL_FIRM_NAME", "GGS Associates")
+        self.LEGAL_FIRM_ADDRESS = os.getenv("LEGAL_FIRM_ADDRESS", "Chambers of GGS Associates, High Court Complex")
         self.BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
         self.EMAIL_MAX_ATTACHMENT_SIZE_MB = int(os.getenv("EMAIL_MAX_ATTACHMENT_SIZE_MB", "10"))
         self.REQUIRE_CASE_PDF_DELIVERY = os.getenv("REQUIRE_CASE_PDF_DELIVERY", "false").lower() in ("true", "1", "yes")
@@ -143,6 +148,30 @@ class Settings:
     @BREVO_SENDER_NAME.setter
     def BREVO_SENDER_NAME(self, value: str):
         self._brevo_sender_name = value
+
+    @property
+    def BREVO_REPLY_TO_EMAIL(self) -> str:
+        return os.getenv("BREVO_REPLY_TO_EMAIL", getattr(self, "_brevo_reply_to_email", ""))
+
+    @BREVO_REPLY_TO_EMAIL.setter
+    def BREVO_REPLY_TO_EMAIL(self, value: str):
+        self._brevo_reply_to_email = value
+
+    @property
+    def BREVO_REPLY_TO_NAME(self) -> str:
+        return os.getenv("BREVO_REPLY_TO_NAME", getattr(self, "_brevo_reply_to_name", ""))
+
+    @BREVO_REPLY_TO_NAME.setter
+    def BREVO_REPLY_TO_NAME(self, value: str):
+        self._brevo_reply_to_name = value
+
+    @property
+    def PUBLIC_BASE_URL(self) -> str:
+        return os.getenv("PUBLIC_BASE_URL", getattr(self, "_public_base_url", ""))
+
+    @PUBLIC_BASE_URL.setter
+    def PUBLIC_BASE_URL(self, value: str):
+        self._public_base_url = value
 
     @property
     def S3_STORAGE_QUOTA_BYTES(self):

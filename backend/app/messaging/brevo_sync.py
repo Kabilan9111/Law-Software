@@ -9,6 +9,7 @@ from sqlalchemy import desc
 
 from backend.app.config import settings
 from backend.app.models import MessagingRecipient, MessagingJob, EmailDeliveryEvent, utc_now
+from backend.app.messaging.suppression import add_email_suppression
 
 logger = logging.getLogger("lexflow.messaging.brevo_sync")
 BREVO_EVENTS_API = "https://api.brevo.com/v3/smtp/statistics/events"
@@ -187,6 +188,15 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
             recipient.status = "bounced"
             if not recipient.bounced_at:
                 recipient.bounced_at = event_ts
+            # If hard bounce, blocked, or spam, automatically suppress recipient email
+            if event_name in ("hard_bounce", "hardbounces", "blocked", "spam", "unsubscribed"):
+                add_email_suppression(
+                    db,
+                    recipient.normalized_email or recipient_email,
+                    reason=event_name,
+                    source="brevo_api_sync",
+                    details=item.get("reason")
+                )
 
         elif mapped_type == "failed":
             recipient.status = "failed"
