@@ -211,38 +211,38 @@ def test_document_viewer_tracking_view_and_download(client, db_session, tmp_path
     token_str = token_record.token
 
     # 1. Access viewer (HTML preview) with storage pointing to temp file
-    with patch("backend.app.routes.viewer.storage.get_file_path", return_value=str(dummy_pdf)):
+    with patch("app.routes.viewer.storage.get_file_path", return_value=str(dummy_pdf)):
         res_view = client.get(f"/d/{token_str}", headers={"accept": "text/html"})
         assert res_view.status_code == 200
         assert "text/html" in res_view.headers["content-type"]
 
-    db_session.refresh(rec)
-    assert rec.first_document_accessed_at is not None
-    assert rec.last_document_accessed_at is not None
-    assert rec.document_access_count == 1
-    assert rec.document_download_count == 0
+        db_session.refresh(rec)
+        assert rec.first_document_accessed_at is not None
+        assert rec.last_document_accessed_at is not None
+        assert rec.document_access_count == 1
+        assert rec.document_download_count == 0
 
-    view_event = db_session.query(EmailDeliveryEvent).filter(
-        EmailDeliveryEvent.recipient_id == rec.id,
-        EmailDeliveryEvent.event_type == "document_viewed"
-    ).first()
-    assert view_event is not None
+        view_event = db_session.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == rec.id,
+            EmailDeliveryEvent.event_type == "document_viewed"
+        ).first()
+        assert view_event is not None
 
     # 2. Access download: mock storage get_file_path returning temp file
-    with patch("backend.app.routes.viewer.storage.get_file_path", return_value=str(dummy_pdf)):
+    with patch("app.routes.viewer.storage.get_file_path", return_value=str(dummy_pdf)):
         res_dl = client.get(f"/d/{token_str}?download=1")
         assert res_dl.status_code == 200
 
-    db_session.refresh(rec)
-    assert rec.document_download_count == 1
-    assert rec.document_access_count == 1
+        db_session.refresh(rec)
+        assert rec.document_download_count == 1
+        assert rec.document_access_count == 1
 
-    dl_event = db_session.query(EmailDeliveryEvent).filter(
-        EmailDeliveryEvent.recipient_id == rec.id,
-        EmailDeliveryEvent.event_type == "document_downloaded"
-    ).first()
-    assert dl_event is not None
-    assert "download" in dl_event.details
+        dl_event = db_session.query(EmailDeliveryEvent).filter(
+            EmailDeliveryEvent.recipient_id == rec.id,
+            EmailDeliveryEvent.event_type == "document_downloaded"
+        ).first()
+        assert dl_event is not None
+        assert "download" in dl_event.details
 
 
 def test_tracking_clients_api(client, db_session):

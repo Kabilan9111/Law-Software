@@ -26,7 +26,11 @@ logger = logging.getLogger("lexflow.app")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing LexFlow database schema...")
-    init_db()
+    try:
+        init_db()
+    except Exception as ex:
+        logger.critical(f"FATAL: Database initialization failed: {ex}", exc_info=True)
+        raise
     
     # Seed default messaging templates and recover interrupted jobs
     db = SessionLocal()

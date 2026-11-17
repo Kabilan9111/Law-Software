@@ -1,12 +1,25 @@
 import os
 from pathlib import Path
+from typing import Optional
 from dotenv import load_dotenv
 
-# Ensure .env is explicitly loaded from project root
+# Ensure .env is explicitly loaded from project root if present
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-load_dotenv(_PROJECT_ROOT / ".env", override=True)
+load_dotenv(_PROJECT_ROOT / ".env", override=False)
 
 class Settings:
+    @staticmethod
+    def _normalize_database_url(url: str) -> str:
+        """Normalizes postgres:// and postgresql:// URLs to postgresql+psycopg2://."""
+        if not url:
+            return url
+        trimmed = url.strip()
+        if trimmed.startswith("postgres://"):
+            return trimmed.replace("postgres://", "postgresql+psycopg2://", 1)
+        if trimmed.startswith("postgresql://") and not trimmed.startswith("postgresql+"):
+            return trimmed.replace("postgresql://", "postgresql+psycopg2://", 1)
+        return trimmed
+
     def __init__(self):
         # Base directories
         self.PROJECT_ROOT = _PROJECT_ROOT
@@ -21,7 +34,8 @@ class Settings:
 
         # Database
         default_db_path = self.PROJECT_ROOT / "storage" / "lexflow.db"
-        self.DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{default_db_path.as_posix()}")
+        raw_db_url = os.getenv("DATABASE_URL", f"sqlite:///{default_db_path.as_posix()}")
+        self.DATABASE_URL = self._normalize_database_url(raw_db_url)
 
         # Storage
         storage_base = os.getenv("STORAGE_BASE_DIR", str(self.PROJECT_ROOT / "storage"))
@@ -89,9 +103,14 @@ class Settings:
         self.MESSAGING_BATCH_SIZE = int(os.getenv("MESSAGING_BATCH_SIZE", "25"))
         self.MESSAGING_BATCH_DELAY_SECONDS = float(os.getenv("MESSAGING_BATCH_DELAY_SECONDS", "0.2"))
 
+        # S3 Quota override
+        self._s3_quota_override: Optional[int] = None
+
     def reload_env(self):
         """Forces reloading of .env into os.environ."""
         load_dotenv(self.PROJECT_ROOT / ".env", override=True)
+        if "DATABASE_URL" in os.environ:
+            self.DATABASE_URL = self._normalize_database_url(os.environ["DATABASE_URL"])
 
     @property
     def ADMIN_DEFAULT_USERNAME(self) -> str:
@@ -174,19 +193,18 @@ class Settings:
         self._public_base_url = value
 
     @property
-    def S3_STORAGE_QUOTA_BYTES(self):
-        if hasattr(self, "_s3_quota_override"):
+    def S3_STORAGE_QUOTA_BYTES(self) -> Optional[int]:
+        if self._s3_quota_override is not None:
             return self._s3_quota_override
         quota_env = os.getenv("S3_STORAGE_QUOTA_BYTES")
         return int(quota_env) if quota_env and quota_env.isdigit() else None
 
     @S3_STORAGE_QUOTA_BYTES.setter
-    def S3_STORAGE_QUOTA_BYTES(self, value):
+    def S3_STORAGE_QUOTA_BYTES(self, value: Optional[int]):
         self._s3_quota_override = value
 
     @S3_STORAGE_QUOTA_BYTES.deleter
     def S3_STORAGE_QUOTA_BYTES(self):
-        if hasattr(self, "_s3_quota_override"):
-            del self._s3_quota_override
+        self._s3_quota_override = None
 
 settings = Settings()
