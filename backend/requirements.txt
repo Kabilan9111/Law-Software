@@ -27,6 +27,7 @@ passlib[bcrypt]
 bcrypt
 python-jose[cryptography]
 cryptography
+PyJWT>=2.8.0
 email-validator
 aiofiles
 jinja2
