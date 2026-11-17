@@ -90,8 +90,8 @@ def record_audit(
 
 @router.post("/upload", response_model=SpreadsheetUploadResponse)
 async def upload_spreadsheet(
+    request: Request,
     file: UploadFile = File(...),
-    request: Request = None,
     db: Session = Depends(get_db)
 ):
     """
@@ -251,7 +251,7 @@ def list_templates(
     query = db.query(MessageTemplate)
     if channel:
         query = query.filter(MessageTemplate.channel == channel.lower())
-    return query.order_by(desc(MessageTemplate.is_default), desc(MessageTemplate.created_at)).all()
+    return query.order_by(MessageTemplate.is_default.desc(), MessageTemplate.created_at.desc()).all()
 
 
 @router.post("/templates", response_model=TemplateResponse, status_code=status.HTTP_201_CREATED)
@@ -752,7 +752,7 @@ def list_messaging_jobs(
     query = db.query(MessagingJob)
     if channel:
         query = query.filter(MessagingJob.channel == channel.lower())
-    return query.order_by(desc(MessagingJob.created_at)).limit(limit).all()
+    return query.order_by(MessagingJob.created_at.desc()).limit(limit).all()
 
 
 @router.get("/jobs/{job_id}", response_model=MessagingJobResponse)
@@ -787,7 +787,7 @@ def list_job_recipients(
         total=total,
         page=page,
         page_size=page_size,
-        recipients=recipients
+        recipients=[MessagingRecipientResponse.model_validate(r) for r in recipients]
     )
 
 
@@ -828,7 +828,7 @@ async def twilio_status_callback(request: Request, db: Session = Depends(get_db)
         message_sid = form_data.get("MessageSid")
         message_status = form_data.get("MessageStatus") # e.g. sent, delivered, failed, undelivered
 
-        if not message_sid or not message_status:
+        if not message_sid or not isinstance(message_status, str) or not message_status:
             return {"status": "ignored"}
 
         recipient = db.query(MessagingRecipient).filter(
@@ -934,7 +934,7 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                 .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
                 .filter(MessagingJob.channel == "email")
                 .filter(MessagingRecipient.normalized_email == email)
-                .order_by(desc(MessagingRecipient.created_at))
+                .order_by(MessagingRecipient.created_at.desc())
                 .first()
             )
 
@@ -1213,7 +1213,7 @@ def get_client_tracking_detail(
         .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
         .filter(MessagingJob.channel == "email")
         .filter(MessagingRecipient.normalized_email == clean_email)
-        .order_by(desc(MessagingRecipient.created_at))
+        .order_by(MessagingRecipient.created_at.desc())
         .all()
     )
 
@@ -1235,10 +1235,10 @@ def get_client_tracking_detail(
                     recipient_id=r.id,
                     job_id=r.job_id,
                     event_type=r.status,
-                    event_timestamp=r.delivered_at or r.accepted_at or r.submitted_at or r.created_at,
+                    event_timestamp=r.delivered_at or r.accepted_at or r.submitted_at or r.created_at or utc_now(),
                     provider_message_id=r.provider_message_id,
                     details=r.error_message or r.provider_response or "Initial record state",
-                    created_at=r.created_at
+                    created_at=r.created_at or utc_now()
                 )
             ]
         else:
@@ -1251,7 +1251,7 @@ def get_client_tracking_detail(
                     event_timestamp=e.event_timestamp,
                     provider_message_id=e.provider_message_id,
                     details=e.details,
-                    created_at=e.created_at
+                    created_at=e.created_at or utc_now()
                 )
                 for e in evts
             ]
@@ -1269,7 +1269,7 @@ def get_client_tracking_detail(
                 channel=r.job.channel if r.job else "email",
                 personalized_subject=r.personalized_subject,
                 status=r.status,
-                created_at=r.created_at,
+                created_at=r.created_at or utc_now(),
                 submitted_at=r.submitted_at,
                 accepted_at=r.accepted_at,
                 delivered_at=r.delivered_at,
@@ -1338,7 +1338,7 @@ def get_batch_email_activity(
 
     total = query.count()
     recipients = (
-        query.order_by(desc(MessagingRecipient.created_at))
+        query.order_by(MessagingRecipient.created_at.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()
@@ -1554,7 +1554,7 @@ async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depe
         last_open = db.query(EmailDeliveryEvent).filter(
             EmailDeliveryEvent.recipient_id == recipient_id,
             EmailDeliveryEvent.event_type == "email_opened"
-        ).order_by(desc(EmailDeliveryEvent.event_timestamp)).first()
+        ).order_by(EmailDeliveryEvent.event_timestamp.desc()).first()
 
         should_record = True
         if last_open and last_open.event_timestamp:

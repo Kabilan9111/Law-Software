@@ -85,7 +85,7 @@ class Settings:
         self._brevo_sender_name = os.getenv("BREVO_SENDER_NAME", "LexFlow Legal Office")
         self._brevo_reply_to_email = os.getenv("BREVO_REPLY_TO_EMAIL", "")
         self._brevo_reply_to_name = os.getenv("BREVO_REPLY_TO_NAME", "")
-        self._public_base_url = os.getenv("PUBLIC_BASE_URL", "")
+        self._public_base_url = os.getenv("PUBLIC_BASE_URL", "https://lexflow-backend-m6wt.onrender.com").strip().rstrip("/")
         self.LEGAL_FIRM_NAME = os.getenv("LEGAL_FIRM_NAME", "GGS Associates")
         self.LEGAL_FIRM_ADDRESS = os.getenv("LEGAL_FIRM_ADDRESS", "Chambers of GGS Associates, High Court Complex")
         self.BREVO_WEBHOOK_SECRET = os.getenv("BREVO_WEBHOOK_SECRET", "")
@@ -108,9 +108,11 @@ class Settings:
 
     def reload_env(self):
         """Forces reloading of .env into os.environ."""
-        load_dotenv(self.PROJECT_ROOT / ".env", override=True)
+        load_dotenv(self.PROJECT_ROOT / ".env", override=False)
         if "DATABASE_URL" in os.environ:
             self.DATABASE_URL = self._normalize_database_url(os.environ["DATABASE_URL"])
+        if "PUBLIC_BASE_URL" in os.environ:
+            self._public_base_url = os.environ["PUBLIC_BASE_URL"].strip().rstrip("/")
 
     @property
     def ADMIN_DEFAULT_USERNAME(self) -> str:
@@ -186,11 +188,12 @@ class Settings:
 
     @property
     def PUBLIC_BASE_URL(self) -> str:
-        return os.getenv("PUBLIC_BASE_URL", getattr(self, "_public_base_url", ""))
+        raw = os.getenv("PUBLIC_BASE_URL") or getattr(self, "_public_base_url", None) or os.getenv("RENDER_EXTERNAL_URL") or "https://lexflow-backend-m6wt.onrender.com"
+        return str(raw).strip().rstrip("/")
 
     @PUBLIC_BASE_URL.setter
     def PUBLIC_BASE_URL(self, value: str):
-        self._public_base_url = value
+        self._public_base_url = (value or "").strip().rstrip("/")
 
     @property
     def S3_STORAGE_QUOTA_BYTES(self) -> Optional[int]:

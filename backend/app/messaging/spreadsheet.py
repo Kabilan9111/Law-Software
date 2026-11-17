@@ -215,7 +215,7 @@ def read_spreadsheet_headers_and_sample(file_path: Path, max_sample_rows: int = 
         except StopIteration:
             raise ValueError("CSV file contains no rows.")
 
-        columns = [str(c).strip() if c.strip() else f"Column_{idx+1}" for idx, c in enumerate(header_row)]
+        columns = [c.strip() if c.strip() else f"Column_{idx+1}" for idx, c in enumerate(header_row)]
         while columns and not columns[-1]:
             columns.pop()
 
@@ -314,6 +314,8 @@ def extract_and_validate_all_rows(
     if suffix in (".xlsx", ".xlsm", ".xltx", ".xltm"):
         wb = openpyxl.load_workbook(filename=str(file_path), read_only=True, data_only=True)
         sheet = wb.active
+        if sheet is None:
+            raise ValueError("Spreadsheet does not contain any active sheet.")
         row_iterator = sheet.iter_rows(values_only=True)
         header_row = next(row_iterator)
         columns = [str(cell).strip() if cell is not None else f"Column_{idx+1}" for idx, cell in enumerate(header_row)]
@@ -345,7 +347,7 @@ def extract_and_validate_all_rows(
 
         reader = csv.reader(io.StringIO(content), delimiter=delimiter)
         header_row = next(reader)
-        columns = [str(c).strip() if c.strip() else f"Column_{idx+1}" for idx, c in enumerate(header_row)]
+        columns = [c.strip() if c.strip() else f"Column_{idx+1}" for idx, c in enumerate(header_row)]
 
         row_counter = 1
         for row in reader:

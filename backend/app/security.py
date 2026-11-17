@@ -107,7 +107,7 @@ def revoke_tokens_for_document(db: Session, document_id: str, reason: str = "Rev
 
 def build_document_urls(token_str: str) -> Dict[str, str]:
     """Builds authorized URLs and clearly differentiates dev localhost from production URLs."""
-    base = (getattr(settings, "PUBLIC_BASE_URL", None) or settings.BASE_URL).rstrip('/')
+    base = (getattr(settings, "PUBLIC_BASE_URL", None) or "https://lexflow-backend-m6wt.onrender.com").rstrip('/')
     return {
         "view_url": f"{base}/d/{token_str}",
         "download_url": f"{base}/d/{token_str}?download=1",

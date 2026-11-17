@@ -68,7 +68,7 @@ def extract_ocr_from_pixmap(pixmap, page_number: int = 1) -> str:
     try:
         # Convert pixmap to PIL Image
         # pixmap.samples contains raw bytes
-        img = Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
+        img = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
         text = pytesseract.image_to_string(img, config="--psm 1 --oem 3")
         return text.strip()
     except Exception as e:

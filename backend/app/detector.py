@@ -72,7 +72,7 @@ def normalize_ocr_text(text: str) -> str:
     return t
 
 
-def extract_page_content(page: pymupdf.Page, page_num: int, ocr_threshold: int = None) -> PageTextResult:
+def extract_page_content(page: pymupdf.Page, page_num: int, ocr_threshold: Optional[int] = None) -> PageTextResult:
     """
     Extracts text and blocks using PyMuPDF. If text is insufficient, renders page
     and runs OCR fallback via Tesseract.
@@ -80,8 +80,10 @@ def extract_page_content(page: pymupdf.Page, page_num: int, ocr_threshold: int =
     threshold = ocr_threshold if ocr_threshold is not None else settings.OCR_THRESHOLD_CHARS
 
     # 1. Try selectable text blocks first
-    blocks = page.get_text("blocks")
-    selectable_text = page.get_text("text").strip()
+    raw_blocks = page.get_text("blocks")
+    blocks = raw_blocks if isinstance(raw_blocks, list) else []
+    raw_text = page.get_text("text")
+    selectable_text = raw_text.strip() if isinstance(raw_text, str) else ""
 
     # Check if text is sufficient
     # Filter non-whitespace length

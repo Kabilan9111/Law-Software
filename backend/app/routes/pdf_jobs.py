@@ -58,9 +58,10 @@ def process_pdf_scan_task(job_id: str, custom_pattern: Optional[str] = None):
 
         def update_progress(pct: int, stage: str):
             # Update job progress in database
-            job.progress_percent = pct
-            job.current_stage = stage
-            db.commit()
+            if job:
+                job.progress_percent = pct
+                job.current_stage = stage
+                db.commit()
 
         # Run detector
         detected_cases, total_pages = detect_cases_in_pdf(
@@ -253,7 +254,8 @@ async def upload_pdf_job(
     Validates PDF format, file size, and encryption.
     """
     # 1. Validate extension and filename
-    if not file.filename.lower().endswith(".pdf"):
+    filename = file.filename
+    if not filename or not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF documents are supported (.pdf).")
 
     # Read initial bytes to validate PDF header
@@ -295,7 +297,7 @@ async def upload_pdf_job(
     # 3. Save to private storage
     import uuid
     job_uuid = str(uuid.uuid4())
-    safe_name = os.path.basename(file.filename)
+    safe_name = os.path.basename(filename)
     storage_rel_path = f"uploads/{job_uuid}/{safe_name}"
     storage_key = storage.save_file(content, storage_rel_path)
 
@@ -675,7 +677,7 @@ def get_page_preview(job_id: str, page_num: int, db: Session = Depends(get_db)):
     return {
         "page_num": page_num,
         "total_pages": job.total_pages,
-        "text_content": text.strip(),
+        "text_content": text.strip() if isinstance(text, str) else "",
         "blocks_count": len(blocks),
         "thumbnail_base64": f"data:image/png;base64,{b64_img}"
     }

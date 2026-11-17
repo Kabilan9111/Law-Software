@@ -121,7 +121,7 @@ def execute_messaging_job_sync(job_id: str):
 
                 if channel == "email":
                     # Brevo transactional email
-                    to_email = recipient.normalized_email
+                    to_email = recipient.normalized_email or ""
                     to_name = recipient.normalized_name or "Valued Client"
                     subject = recipient.personalized_subject or "Notice Regarding Your Matter"
                     body = recipient.personalized_body or ""
@@ -147,7 +147,7 @@ def execute_messaging_job_sync(job_id: str):
                     is_pdf_required = getattr(job, "require_case_pdf", False) or settings.REQUIRE_CASE_PDF_DELIVERY
 
                     # Feature 1: Find client's latest associated case PDF in Document Vault
-                    client_identifier = recipient.normalized_name or recipient.raw_name
+                    client_identifier = recipient.normalized_name or recipient.raw_name or ""
                     doc = find_latest_case_document_for_client(db, client_name=client_identifier)
                     
                     if not doc and is_pdf_required:
@@ -223,6 +223,10 @@ def execute_messaging_job_sync(job_id: str):
                     # Exponential backoff with jitter for temporary rate limits or network issues
                     max_retries = 2
                     res = None
+                    if not email_provider:
+                        logger.error(f"Email provider not initialized for job {job_id}")
+                        continue
+
                     for attempt in range(max_retries + 1):
                         res = email_provider.send_email(
                             to_email=to_email,
@@ -270,45 +274,15 @@ def execute_messaging_job_sync(job_id: str):
                         )
                         db.add(evt)
                         # If Brevo returned an explicit invalid email error, automatically suppress it
-                        if recipient.error_message and any(k in recipient.error_message.lower() for k in ["invalid email", "invalid_parameter", "not a valid"]):
+                        if recipient.error_message and any(k in (recipient.error_message or "").lower() for k in ["invalid email", "invalid_parameter", "not a valid"]):
                             add_email_suppression(db, to_email, reason="invalid_address", source="brevo_api_dispatch", details=recipient.error_message)
 
-                    if res and res["success"]:
-                        recipient.status = res.get("status") or "accepted" # 'accepted' / 'sent'
-                        recipient.accepted_at = utc_now()
-                        recipient.provider_message_id = res.get("message_id")
-                        accepted_count += 1
-                        evt = EmailDeliveryEvent(
-                            recipient_id=recipient.id,
-                            job_id=job.id,
-                            event_type="sent",
-                            event_timestamp=utc_now(),
-                            provider_message_id=res.get("message_id"),
-                            details=json.dumps({
-                                "provider": "brevo",
-                                "message_id": res.get("message_id"),
-                                "document_filename": doc.filename if doc else None,
-                                "document_link": link_info["view_url"] if doc else None
-                            })
-                        )
-                        db.add(evt)
-                    else:
-                        recipient.status = "failed"
-                        recipient.failed_at = utc_now()
-                        recipient.error_message = res.get("error_message") if res else "Unknown dispatch error"
-                        failed_count += 1
-                        evt = EmailDeliveryEvent(
-                            recipient_id=recipient.id,
-                            job_id=job.id,
-                            event_type="failed",
-                            event_timestamp=utc_now(),
-                            details=json.dumps({"error": recipient.error_message})
-                        )
-                        db.add(evt)
-
                 elif channel == "whatsapp":
+                    if not whatsapp_provider:
+                        logger.error(f"WhatsApp provider not initialized for job {job_id}")
+                        continue
                     # Twilio WhatsApp
-                    to_phone = recipient.normalized_phone
+                    to_phone = recipient.normalized_phone or ""
                     body = recipient.personalized_body or ""
 
                     max_retries = 2

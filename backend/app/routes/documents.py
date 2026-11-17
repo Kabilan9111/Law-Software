@@ -4,7 +4,7 @@ import logging
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -112,9 +112,9 @@ def list_original_documents(
     query = db.query(PDFJob)
     if search:
         search_pattern = f"%{search.strip()}%"
-        job_ids_with_case = db.query(DetectedCase.job_id).filter(
+        job_ids_with_case = select(DetectedCase.job_id).filter(
             DetectedCase.case_reference.ilike(search_pattern)
-        ).subquery()
+        )
         query = query.filter(
             (PDFJob.filename.ilike(search_pattern)) |
             (PDFJob.id.in_(job_ids_with_case))
@@ -339,8 +339,8 @@ def get_document(document_id: str, db: Session = Depends(get_db)):
 @router.get("/{document_id}/link", response_model=AccessTokenResponse)
 def get_or_create_link(
     document_id: str,
+    request: Request,
     expiry_hours: Optional[int] = Query(None),
-    request: Request = None,
     db: Session = Depends(get_db)
 ):
     """
@@ -421,8 +421,8 @@ def revoke_link(
 
 @router.get("/bundle/zip")
 def download_job_zip(
+    request: Request,
     job_id: str = Query(..., description="The PDF job ID to bundle"),
-    request: Request = None,
     db: Session = Depends(get_db)
 ):
     """

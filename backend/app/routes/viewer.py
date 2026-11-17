@@ -152,7 +152,7 @@ def access_document_by_token(
             last_view = db.query(EmailDeliveryEvent).filter(
                 EmailDeliveryEvent.recipient_id == recipient.id,
                 EmailDeliveryEvent.event_type == "document_viewed"
-            ).order_by(desc(EmailDeliveryEvent.event_timestamp)).first()
+            ).order_by(EmailDeliveryEvent.event_timestamp.desc()).first()
 
             should_record_view = True
             if last_view and last_view.event_timestamp:

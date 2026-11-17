@@ -93,7 +93,7 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
                 .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
                 .filter(MessagingJob.channel == "email")
                 .filter(MessagingRecipient.normalized_email == recipient_email)
-                .order_by(desc(MessagingRecipient.created_at))
+                .order_by(MessagingRecipient.created_at.desc())
                 .first()
             )
 

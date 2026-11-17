@@ -48,7 +48,7 @@ class StorageProvider(ABC):
 
 
 class LocalStorageProvider(StorageProvider):
-    def __init__(self, base_dir: Union[str, Path] = None):
+    def __init__(self, base_dir: Optional[Union[str, Path]] = None):
         self.base_dir = Path(base_dir or settings.STORAGE_BASE_DIR).resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
 

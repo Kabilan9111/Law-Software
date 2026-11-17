@@ -104,7 +104,7 @@ def remove_email_suppression(db: Session, email: str) -> bool:
 def list_suppressed_emails(db: Session, limit: int = 100) -> List[Dict[str, Any]]:
     """Returns a list of all currently suppressed email addresses."""
     records = db.query(EmailSuppression).order_by(
-        desc(EmailSuppression.created_at)
+        EmailSuppression.created_at.desc()
     ).limit(limit).all()
 
     return [

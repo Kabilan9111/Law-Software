@@ -375,7 +375,7 @@ def find_latest_case_document_for_client(
     # --------------------------------------------------------------------------
     if not candidate_documents and name_regex:
         # Query uploaded combined PDF jobs, newest first
-        pdf_jobs = db.query(PDFJob).order_by(desc(PDFJob.created_at)).limit(15).all()
+        pdf_jobs = db.query(PDFJob).order_by(PDFJob.created_at.desc()).limit(15).all()
         for pj in pdf_jobs:
             extracted_doc = search_and_extract_from_combined_pdf(db, pj, clean_name, name_regex)
             if extracted_doc:
@@ -473,7 +473,7 @@ def get_or_create_secure_document_link(
     else:
         query = query.filter(AccessToken.recipient_id.is_(None))
 
-    active_tok = query.order_by(desc(AccessToken.created_at)).first()
+    active_tok = query.order_by(AccessToken.created_at.desc()).first()
 
     exp = to_comparable_utc(active_tok.expires_at) if active_tok and active_tok.expires_at else None
     if not active_tok or (exp and exp <= now):
