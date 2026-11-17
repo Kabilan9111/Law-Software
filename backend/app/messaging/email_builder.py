@@ -1,7 +1,7 @@
 import html
 import re
 from typing import Optional, Tuple
-from backend.app.config import settings
+from app.config import settings
 
 def clean_paragraph_text(text: str) -> str:
     """Normalizes newlines and escapes HTML while preserving intentional paragraphs."""

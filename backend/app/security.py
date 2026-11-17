@@ -2,8 +2,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict
 from sqlalchemy.orm import Session
-from backend.app.config import settings
-from backend.app.models import AccessToken, Document
+from app.config import settings
+from app.models import AccessToken, Document
 
 def generate_secure_token(nbytes: int = 32) -> str:
     """Generates a cryptographically random, unguessable URL-safe access token (256-bit entropy)."""

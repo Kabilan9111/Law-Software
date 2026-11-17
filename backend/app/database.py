@@ -1,6 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
-from backend.app.config import settings
+from app.config import settings
 
 # Configure SQLite or PostgreSQL
 connect_args = {}
@@ -24,7 +24,7 @@ def get_db():
         db.close()
 
 def init_db():
-    from backend.app import models # noqa: F401
+    from app import models # noqa: F401
     Base.metadata.create_all(bind=engine)
     
     # Auto-migrate SQLite columns if not present
@@ -67,7 +67,7 @@ def init_db():
                 conn.execute(text("ALTER TABLE messaging_jobs ADD COLUMN require_case_pdf BOOLEAN DEFAULT 0"))
 
     # Seed default Admin and Bank accounts with secure bcrypt hashes
-    from backend.app.auth import init_default_users
+    from app.auth import init_default_users
     init_session = SessionLocal()
     try:
         init_default_users(init_session)

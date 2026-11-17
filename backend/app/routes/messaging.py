@@ -10,13 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Q
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func, or_
 
-from backend.app.config import settings
-from backend.app.database import get_db
-from backend.app.storage import storage
-from backend.app.models import (
+from app.config import settings
+from app.database import get_db
+from app.storage import storage
+from app.models import (
     MessagingJob, MessagingRecipient, MessageTemplate, AuditLog, EmailDeliveryEvent, Document, utc_now
 )
-from backend.app.schemas import (
+from app.schemas import (
     SpreadsheetUploadResponse, ColumnMapping, ValidationRequest,
     ValidationSummaryResponse, RecipientValidationPreview,
     TemplateCreate, TemplateUpdate, TemplateResponse,
@@ -27,35 +27,35 @@ from backend.app.schemas import (
     ClientEmailRecord, ClientTrackingDetail, PaginatedClientsTrackingResponse,
     PreflightDocumentsRequest, PreflightRecipientItem
 )
-from backend.app.messaging.spreadsheet import (
+from app.messaging.spreadsheet import (
     read_spreadsheet_headers_and_sample,
     auto_guess_column_mapping,
     extract_and_validate_all_rows
 )
-from backend.app.messaging.personalization import (
+from app.messaging.personalization import (
     personalize_message,
     extract_salutation_and_clean_name,
     sanitize_header_injection
 )
-from backend.app.messaging.case_delivery import (
+from app.messaging.case_delivery import (
     find_latest_case_document_for_client,
     get_or_create_secure_document_link,
     inject_case_document_link,
     validate_and_prepare_case_attachment
 )
-from backend.app.messaging.brevo_sync import sync_brevo_events
-from backend.app.messaging.suppression import (
+from app.messaging.brevo_sync import sync_brevo_events
+from app.messaging.suppression import (
     add_email_suppression,
     is_email_suppressed,
     remove_email_suppression,
     list_suppressed_emails
 )
-from backend.app.messaging.worker import (
+from app.messaging.worker import (
     spawn_messaging_worker,
     request_job_cancellation
 )
-from backend.app.messaging.brevo_provider import BrevoEmailProvider
-from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
+from app.messaging.brevo_provider import BrevoEmailProvider
+from app.messaging.twilio_provider import TwilioWhatsAppProvider
 
 logger = logging.getLogger("lexflow.routes.messaging")
 router = APIRouter(prefix="/api/messaging", tags=["Bulk Messaging"])

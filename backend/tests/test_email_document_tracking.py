@@ -6,9 +6,9 @@ import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
-from backend.app.main import app
-from backend.app.database import SessionLocal, init_db
-from backend.app.models import (
+from app.main import app
+from app.database import SessionLocal, init_db
+from app.models import (
     PDFJob,
     Document,
     AccessToken,
@@ -16,8 +16,8 @@ from backend.app.models import (
     MessagingRecipient,
     EmailDeliveryEvent
 )
-from backend.app.messaging.case_delivery import get_or_create_secure_document_link
-from backend.app.security import create_document_token
+from app.messaging.case_delivery import get_or_create_secure_document_link
+from app.security import create_document_token
 
 
 @pytest.fixture(scope="module")
@@ -355,7 +355,7 @@ def test_batch_email_activity_isolated_document_tracking(client, db_session):
 
 def test_brevo_sync_reconciles_open_and_click_events(db_session):
     """Verify that sync_brevo_events parses Brevo events, updates recipient telemetry and avoids duplicate entries."""
-    from backend.app.messaging.brevo_sync import sync_brevo_events
+    from app.messaging.brevo_sync import sync_brevo_events
 
     job = MessagingJob(
         id=str(uuid.uuid4()),

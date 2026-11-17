@@ -7,18 +7,18 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
-from backend.app.config import settings
-from backend.app.models import Document, AccessToken, AuditLog, PDFJob, DetectedCase
-from backend.app.schemas import (
+from app.database import get_db
+from app.config import settings
+from app.models import Document, AccessToken, AuditLog, PDFJob, DetectedCase
+from app.schemas import (
     DocumentResponse, OriginalDocumentResponse, AccessTokenResponse, RevokeTokenRequest,
     RevokeTokenResponse, GenerateLinkRequest, AuditLogResponse
 )
-from backend.app.storage import storage
-from backend.app.security import (
+from app.storage import storage
+from app.security import (
     create_document_token, revoke_tokens_for_document, build_document_urls
 )
-from backend.app.audit import record_audit_event
+from app.audit import record_audit_event
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
 logger = logging.getLogger("lexflow.documents")

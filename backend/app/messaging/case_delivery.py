@@ -11,12 +11,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
 import pymupdf
 
-from backend.app.config import settings
-from backend.app.models import Document, AccessToken, PDFJob, DetectedCase, utc_now
-from backend.app.storage import storage
-from backend.app.security import create_document_token, build_document_urls
-from backend.app.splitter import split_pdf_for_case
-from backend.app.detector import detect_cases_in_pdf
+from app.config import settings
+from app.models import Document, AccessToken, PDFJob, DetectedCase, utc_now
+from app.storage import storage
+from app.security import create_document_token, build_document_urls
+from app.splitter import split_pdf_for_case
+from app.detector import detect_cases_in_pdf
 
 logger = logging.getLogger("lexflow.messaging.case_delivery")
 

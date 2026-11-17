@@ -1,12 +1,12 @@
 import pytest
-from backend.app.database import SessionLocal
-from backend.app.messaging.suppression import (
+from app.database import SessionLocal
+from app.messaging.suppression import (
     add_email_suppression,
     is_email_suppressed,
     remove_email_suppression,
     list_suppressed_emails
 )
-from backend.app.messaging.email_builder import build_legal_transactional_email
+from app.messaging.email_builder import build_legal_transactional_email
 
 
 def test_suppression_lifecycle():

@@ -1,20 +1,20 @@
 import os
 import tempfile
 import pytest
-from backend.tests.sample_generator import (
+from tests.sample_generator import (
     generate_standard_consecutive_pdf,
     generate_body_marker_pdf,
     generate_sequence_gap_pdf,
     generate_duplicate_marker_pdf,
     generate_scanned_page_pdf
 )
-from backend.app.detector import (
+from app.detector import (
     detect_cases_in_pdf,
     validate_case_partitioning,
     recalculate_case_ranges,
     normalize_ocr_text
 )
-from backend.app.ocr_engine import register_mock_ocr_text, clear_mock_ocr_registry
+from app.ocr_engine import register_mock_ocr_text, clear_mock_ocr_registry
 
 def test_text_normalization():
     raw = "HDFC 2y83=02774  —  301 \t\t note"

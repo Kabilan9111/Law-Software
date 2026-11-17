@@ -1,6 +1,6 @@
 import logging
 from sqlalchemy.orm import Session
-from backend.app.models import MessageTemplate
+from app.models import MessageTemplate
 
 logger = logging.getLogger("lexflow.messaging.templates_seed")
 

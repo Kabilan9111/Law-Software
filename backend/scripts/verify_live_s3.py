@@ -30,9 +30,9 @@ import boto3
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 import httpx
 
-from backend.app.config import settings
-from backend.app.s3_service import s3_service
-from backend.app.storage import storage
+from app.config import settings
+from app.s3_service import s3_service
+from app.storage import storage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("lexflow.live_s3_verify")

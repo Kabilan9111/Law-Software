@@ -5,9 +5,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from botocore.stub import Stubber
 
-from backend.app.config import settings
-from backend.app.s3_service import S3StorageService
-from backend.app.storage import S3StorageProvider, LocalStorageProvider
+from app.config import settings
+from app.s3_service import S3StorageService
+from app.storage import S3StorageProvider, LocalStorageProvider
 
 
 @pytest.fixture

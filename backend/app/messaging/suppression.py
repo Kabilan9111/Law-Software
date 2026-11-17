@@ -3,7 +3,7 @@ from typing import Optional, Tuple, List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
-from backend.app.models import EmailSuppression, utc_now
+from app.models import EmailSuppression, utc_now
 
 logger = logging.getLogger("lexflow.messaging.suppression")
 

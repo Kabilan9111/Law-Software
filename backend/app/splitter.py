@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Any, List, Tuple
 import pymupdf
-from backend.app.storage import storage
+from app.storage import storage
 
 logger = logging.getLogger("lexflow.splitter")
 

@@ -1,8 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
-from backend.app.main import app
-from backend.app.database import init_db
-from backend.app.config import settings
+from app.main import app
+from app.database import init_db
+from app.config import settings
 
 client = TestClient(app)
 

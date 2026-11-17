@@ -2,7 +2,7 @@ import uuid
 import logging
 import httpx
 from typing import Dict, Any, Optional, List
-from backend.app.config import settings
+from app.config import settings
 
 logger = logging.getLogger("lexflow.messaging.brevo")
 

@@ -4,9 +4,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend.app.database import Base
-from backend.app.models import Document, AccessToken
-from backend.app.security import (
+from app.database import Base
+from app.models import Document, AccessToken
+from app.security import (
     generate_secure_token,
     create_document_token,
     verify_access_token,

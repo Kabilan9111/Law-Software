@@ -2,8 +2,8 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from backend.app.config import settings
-from backend.app.s3_service import s3_service
+from app.config import settings
+from app.s3_service import s3_service
 
 router = APIRouter(prefix="/api/storage/s3", tags=["S3 Storage Monitor & Explorer"])
 logger = logging.getLogger("lexflow.storage_explorer")

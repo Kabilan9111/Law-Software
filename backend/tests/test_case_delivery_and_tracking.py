@@ -7,24 +7,24 @@ import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
-from backend.app.main import app
-from backend.app.config import settings
-from backend.app.database import SessionLocal, init_db
-from backend.app.models import (
+from app.main import app
+from app.config import settings
+from app.database import SessionLocal, init_db
+from app.models import (
     Document,
     AccessToken,
     MessagingJob,
     MessagingRecipient,
     EmailDeliveryEvent
 )
-from backend.app.messaging.case_delivery import (
+from app.messaging.case_delivery import (
     find_latest_case_document_for_client,
     validate_and_prepare_case_attachment,
     get_or_create_secure_document_link,
     inject_case_document_link
 )
-from backend.app.messaging.worker import execute_messaging_job_sync
-from backend.app.security import verify_access_token
+from app.messaging.worker import execute_messaging_job_sync
+from app.security import verify_access_token
 
 
 @pytest.fixture(scope="module")
@@ -349,7 +349,7 @@ def test_worker_dispatches_pdf_attachment_and_link(db_session, tmp_path):
             "provider_response": {"messageId": "12345"}
         }
 
-    with patch("backend.app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
         mock_instance = MockBrevo.return_value
         mock_instance.is_configured.return_value = True
         mock_instance.send_email.side_effect = mock_send_email
@@ -444,7 +444,7 @@ def test_two_recipients_receive_their_own_pdf_never_cross_attached(db_session, t
         }
         return {"success": True, "status": "accepted", "message_id": f"msg_{uuid.uuid4().hex[:6]}"}
 
-    with patch("backend.app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
         mock_instance = MockBrevo.return_value
         mock_instance.is_configured.return_value = True
         mock_instance.send_email.side_effect = mock_send
@@ -498,7 +498,7 @@ def test_missing_pdf_when_required_fails_safely(db_session):
     db_session.add_all([job, recipient])
     db_session.commit()
 
-    with patch("backend.app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
         mock_instance = MockBrevo.return_value
         mock_instance.is_configured.return_value = True
 
@@ -573,7 +573,7 @@ def test_whatsapp_channel_unchanged_no_attachment(db_session):
     db_session.add_all([job, recipient])
     db_session.commit()
 
-    with patch("backend.app.messaging.worker.TwilioWhatsAppProvider") as MockTwilio:
+    with patch("app.messaging.worker.TwilioWhatsAppProvider") as MockTwilio:
         mock_instance = MockTwilio.return_value
         mock_instance.is_configured.return_value = True
         mock_instance.send_whatsapp.return_value = {

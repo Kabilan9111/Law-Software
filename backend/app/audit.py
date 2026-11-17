@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from fastapi import Request
 from sqlalchemy.orm import Session
-from backend.app.models import AuditLog
+from app.models import AuditLog
 
 logger = logging.getLogger("lexflow.audit")
 

@@ -8,18 +8,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 import pymupdf
 
-from backend.app.config import settings
-from backend.app.database import get_db, SessionLocal
-from backend.app.models import PDFJob, DetectedCase, Document, AccessToken
-from backend.app.schemas import (
+from app.config import settings
+from app.database import get_db, SessionLocal
+from app.models import PDFJob, DetectedCase, Document, AccessToken
+from app.schemas import (
     PDFJobResponse, PDFJobDetailResponse, DetectedCaseResponse,
     DetectedCaseUpdate, DetectedCaseCreate
 )
-from backend.app.storage import storage
-from backend.app.detector import detect_cases_in_pdf, recalculate_case_ranges, validate_case_partitioning
-from backend.app.splitter import split_pdf_for_case
-from backend.app.security import create_document_token, build_document_urls
-from backend.app.audit import record_audit_event
+from app.storage import storage
+from app.detector import detect_cases_in_pdf, recalculate_case_ranges, validate_case_partitioning
+from app.splitter import split_pdf_for_case
+from app.security import create_document_token, build_document_urls
+from app.audit import record_audit_event
 
 router = APIRouter(prefix="/api/pdf-jobs", tags=["PDF Jobs"])
 logger = logging.getLogger("lexflow.jobs")

@@ -3,8 +3,8 @@ import json
 import logging
 from typing import List, Dict, Any, Tuple, Optional
 import pymupdf
-from backend.app.config import settings
-from backend.app.ocr_engine import extract_ocr_from_pixmap
+from app.config import settings
+from app.ocr_engine import extract_ocr_from_pixmap
 
 logger = logging.getLogger("lexflow.detector")
 

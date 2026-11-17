@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 from PIL import Image
 import pytesseract
-from backend.app.config import settings
+from app.config import settings
 
 logger = logging.getLogger("lexflow.ocr")
 

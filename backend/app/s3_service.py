@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from backend.app.config import settings
+from app.config import settings
 
 logger = logging.getLogger("lexflow.s3")
 

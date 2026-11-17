@@ -2,9 +2,9 @@ import os
 import tempfile
 import pytest
 import pymupdf
-from backend.tests.sample_generator import generate_standard_consecutive_pdf
-from backend.app.splitter import split_pdf_for_case, generate_case_filename, sanitize_filename
-from backend.app.storage import storage
+from tests.sample_generator import generate_standard_consecutive_pdf
+from app.splitter import split_pdf_for_case, generate_case_filename, sanitize_filename
+from app.storage import storage
 
 def test_sanitize_filename():
     unsafe = 'HDFC/2y83=02774 *?: "quote" <tag> | pipe'

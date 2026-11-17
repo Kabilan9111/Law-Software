@@ -8,13 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
-from backend.app.config import settings
-from backend.app.database import init_db, SessionLocal
-from backend.app.routes import pdf_jobs, documents, viewer, messaging, storage_explorer
-from backend.app.auth import router as auth_router, extract_token_from_request, decode_access_token
-from backend.app.ocr_engine import is_tesseract_available
-from backend.app.messaging.templates_seed import seed_default_templates
-from backend.app.messaging.worker import recover_interrupted_jobs
+from app.config import settings
+from app.database import init_db, SessionLocal
+from app.routes import pdf_jobs, documents, viewer, messaging, storage_explorer
+from app.auth import router as auth_router, extract_token_from_request, decode_access_token
+from app.ocr_engine import is_tesseract_available
+from app.messaging.templates_seed import seed_default_templates
+from app.messaging.worker import recover_interrupted_jobs
 
 # Configure root logging
 logging.basicConfig(

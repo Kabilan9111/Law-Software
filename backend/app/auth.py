@@ -8,9 +8,9 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend.app.config import settings
-from backend.app.database import get_db
-from backend.app.models import User, utc_now
+from app.config import settings
+from app.database import get_db
+from app.models import User, utc_now
 
 logger = logging.getLogger("lexflow.auth")
 

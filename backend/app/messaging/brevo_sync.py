@@ -7,9 +7,9 @@ import httpx
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
-from backend.app.config import settings
-from backend.app.models import MessagingRecipient, MessagingJob, EmailDeliveryEvent, utc_now
-from backend.app.messaging.suppression import add_email_suppression
+from app.config import settings
+from app.models import MessagingRecipient, MessagingJob, EmailDeliveryEvent, utc_now
+from app.messaging.suppression import add_email_suppression
 
 logger = logging.getLogger("lexflow.messaging.brevo_sync")
 BREVO_EVENTS_API = "https://api.brevo.com/v3/smtp/statistics/events"

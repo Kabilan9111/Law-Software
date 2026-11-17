@@ -6,14 +6,14 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from backend.app.database import SessionLocal
-from backend.app.models import MessagingJob, MessagingRecipient, EmailDeliveryEvent, utc_now
-from backend.app.config import settings
-from backend.app.messaging.brevo_provider import BrevoEmailProvider
-from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
-from backend.app.messaging.suppression import is_email_suppressed, add_email_suppression
-from backend.app.messaging.email_builder import build_legal_transactional_email
-from backend.app.messaging.case_delivery import (
+from app.database import SessionLocal
+from app.models import MessagingJob, MessagingRecipient, EmailDeliveryEvent, utc_now
+from app.config import settings
+from app.messaging.brevo_provider import BrevoEmailProvider
+from app.messaging.twilio_provider import TwilioWhatsAppProvider
+from app.messaging.suppression import is_email_suppressed, add_email_suppression
+from app.messaging.email_builder import build_legal_transactional_email
+from app.messaging.case_delivery import (
     find_latest_case_document_for_client,
     validate_and_prepare_case_attachment,
     get_or_create_secure_document_link,

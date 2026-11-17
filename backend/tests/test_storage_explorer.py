@@ -2,9 +2,9 @@ import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
-from backend.app.main import app
-from backend.app.s3_service import format_bytes, S3StorageService
-from backend.app.config import settings
+from app.main import app
+from app.s3_service import format_bytes, S3StorageService
+from app.config import settings
 
 
 @pytest.fixture

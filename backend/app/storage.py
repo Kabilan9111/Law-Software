@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import BinaryIO, Union, Optional
 
-from backend.app.config import settings
+from app.config import settings
 
 logger = logging.getLogger("lexflow.storage")
 
@@ -117,7 +117,7 @@ class S3StorageProvider(StorageProvider):
 
     def __init__(self, s3_service=None, local_provider: Optional[LocalStorageProvider] = None):
         if s3_service is None:
-            from backend.app.s3_service import s3_service as default_s3
+            from app.s3_service import s3_service as default_s3
             self.s3 = default_s3
         else:
             self.s3 = s3_service

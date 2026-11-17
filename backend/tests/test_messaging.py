@@ -8,11 +8,11 @@ from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 import openpyxl
 
-from backend.app.main import app
-from backend.app.config import settings
-from backend.app.database import SessionLocal, init_db
-from backend.app.models import MessagingJob, MessagingRecipient, MessageTemplate
-from backend.app.messaging.spreadsheet import (
+from app.main import app
+from app.config import settings
+from app.database import SessionLocal, init_db
+from app.models import MessagingJob, MessagingRecipient, MessageTemplate
+from app.messaging.spreadsheet import (
     validate_email_address,
     normalize_phone_number,
     sanitize_formula_injection,
@@ -20,14 +20,14 @@ from backend.app.messaging.spreadsheet import (
     read_spreadsheet_headers_and_sample,
     extract_and_validate_all_rows
 )
-from backend.app.messaging.personalization import (
+from app.messaging.personalization import (
     extract_salutation_and_clean_name,
     personalize_message,
     sanitize_header_injection
 )
-from backend.app.messaging.brevo_provider import BrevoEmailProvider
-from backend.app.messaging.twilio_provider import TwilioWhatsAppProvider
-from backend.app.messaging.worker import execute_messaging_job_sync
+from app.messaging.brevo_provider import BrevoEmailProvider
+from app.messaging.twilio_provider import TwilioWhatsAppProvider
+from app.messaging.worker import execute_messaging_job_sync
 
 
 @pytest.fixture(scope="module")

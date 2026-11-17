@@ -2,13 +2,13 @@ import os
 import tempfile
 import pytest
 from fastapi.testclient import TestClient
-from backend.app.main import app
-from backend.app.database import init_db
-from backend.tests.sample_generator import (
+from app.main import app
+from app.database import init_db
+from tests.sample_generator import (
     generate_standard_consecutive_pdf,
     generate_encrypted_pdf
 )
-from backend.app.routes.pdf_jobs import process_pdf_scan_task, process_pdf_split_task
+from app.routes.pdf_jobs import process_pdf_scan_task, process_pdf_split_task
 
 client = TestClient(app)
 
