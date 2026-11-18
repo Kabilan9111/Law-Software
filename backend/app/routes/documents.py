@@ -36,7 +36,7 @@ def list_documents(
     """
     query = db.query(Document, PDFJob.filename.label("original_document_name")).outerjoin(
         PDFJob, Document.job_id == PDFJob.id
-    )
+    ).filter((Document.document_type == None) | (Document.document_type != "original"))
     if job_id:
         query = query.filter(Document.job_id == job_id)
     if search:
@@ -94,7 +94,9 @@ def list_documents(
             "file_size": doc.file_size,
             "sha256_hash": doc.sha256_hash,
             "created_at": doc.created_at,
-            "active_token": token_map.get(doc.id)
+            "active_token": token_map.get(doc.id),
+            "view_url": f"/api/documents/{doc.id}/view",
+            "download_url": f"/api/documents/{doc.id}/download"
         })
     return res
 
@@ -143,6 +145,7 @@ def list_original_documents(
     split_counts = dict(
         db.query(Document.job_id, func.count(Document.id))
         .filter(Document.job_id.in_(job_ids))
+        .filter((Document.document_type == None) | (Document.document_type != "original"))
         .group_by(Document.job_id)
         .all()
     )
@@ -332,7 +335,9 @@ def get_document(document_id: str, db: Session = Depends(get_db)):
         "file_size": doc.file_size,
         "sha256_hash": doc.sha256_hash,
         "created_at": doc.created_at,
-        "active_token": tok_resp
+        "active_token": tok_resp,
+        "view_url": f"/api/documents/{doc.id}/view",
+        "download_url": f"/api/documents/{doc.id}/download"
     }
 
 
@@ -419,6 +424,103 @@ def revoke_link(
     }
 
 
+@router.get("/{document_id}/view")
+def view_document(
+    document_id: str,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Stream the split case PDF document inline in the browser.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if not storage.file_exists(doc.storage_key):
+        raise HTTPException(status_code=404, detail="Document file not found in storage.")
+
+    try:
+        file_path = storage.get_file_path(doc.storage_key)
+    except Exception as e:
+        logger.error(f"Failed to resolve path for document {document_id}: {e}")
+        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
+
+    record_audit_event(
+        db,
+        event_type="DOCUMENT_VIEW",
+        document_id=doc.id,
+        job_id=doc.job_id,
+        request=request,
+        details={"filename": doc.filename, "file_size": doc.file_size}
+    )
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{doc.filename}"',
+            "Cache-Control": "private, no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
+
+
+@router.get("/{document_id}/download")
+def download_document(
+    document_id: str,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Download the split case PDF document as an attachment.
+    Supports direct streaming or temporary S3 pre-signed URL redirection.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if not storage.file_exists(doc.storage_key):
+        raise HTTPException(status_code=404, detail="Document file not found in storage.")
+
+    record_audit_event(
+        db,
+        event_type="DOCUMENT_DOWNLOAD",
+        document_id=doc.id,
+        job_id=doc.job_id,
+        request=request,
+        details={"filename": doc.filename, "file_size": doc.file_size}
+    )
+
+    if request.query_params.get("presigned"):
+        presigned_url = storage.generate_presigned_url(
+            doc.storage_key,
+            filename=doc.filename,
+            expires_in=settings.S3_PRESIGNED_EXPIRY_SECONDS,
+            inline=False
+        )
+        if presigned_url:
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(url=presigned_url, status_code=307)
+
+    try:
+        file_path = storage.get_file_path(doc.storage_key)
+    except Exception as e:
+        logger.error(f"Failed to resolve path for document {document_id}: {e}")
+        raise HTTPException(status_code=404, detail="Document file path could not be resolved.")
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        filename=doc.filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc.filename}"',
+            "Cache-Control": "private, no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
+
+
 @router.get("/bundle/zip")
 def download_job_zip(
     request: Request,
@@ -433,7 +535,10 @@ def download_job_zip(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
 
-    docs = db.query(Document).filter(Document.job_id == job_id).all()
+    docs = db.query(Document).filter(
+        Document.job_id == job_id,
+        (Document.document_type == None) | (Document.document_type != "original")
+    ).all()
     if not docs:
         raise HTTPException(status_code=400, detail="No split documents available for this job.")
 

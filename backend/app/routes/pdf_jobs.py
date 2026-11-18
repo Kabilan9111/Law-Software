@@ -1,5 +1,6 @@
 import os
 import json
+import hashlib
 import logging
 from pathlib import Path
 from typing import List, Optional
@@ -320,6 +321,25 @@ async def upload_pdf_job(
     db.add(job)
     db.commit()
     db.refresh(job)
+
+    # Persist corresponding Document record for the original uploaded PDF bundle
+    sha256_hash = hashlib.sha256(content).hexdigest()
+    orig_doc = Document(
+        job_id=job.id,
+        case_id=None,
+        case_reference=safe_name,
+        sequence_number=0,
+        start_page=1,
+        end_page=page_count,
+        page_count=page_count,
+        filename=safe_name,
+        storage_key=storage_key,
+        file_size=file_size,
+        sha256_hash=sha256_hash,
+        document_type="original"
+    )
+    db.add(orig_doc)
+    db.commit()
 
     record_audit_event(
         db,

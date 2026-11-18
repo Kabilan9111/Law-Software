@@ -1316,8 +1316,9 @@ function renderSplitGroups(docs) {
               ${grp.items.map(({ doc, info }) => {
                 const tok = doc.active_token;
                 const hasActiveToken = tok && tok.is_active;
-                const viewUrl = hasActiveToken ? tok.view_url : '#';
-                const downloadUrl = hasActiveToken ? tok.download_url : '#';
+                const splitViewUrl = (hasActiveToken && tok.view_url) ? tok.view_url : (doc.view_url || `/api/documents/${doc.id}/view`);
+                const splitDownloadUrl = (hasActiveToken && tok.download_url) ? tok.download_url : (doc.download_url || `/api/documents/${doc.id}/download`);
+                const tokenUrl = (hasActiveToken && tok.view_url) ? tok.view_url : '';
 
                 let statusBadge = '<span class="badge badge-secondary">No Token</span>';
                 if (hasActiveToken) {
@@ -1368,11 +1369,14 @@ function renderSplitGroups(docs) {
                     </td>
                     <td style="text-align: right;">
                       <div style="display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end;">
+                        <a href="${splitViewUrl}" target="_blank" class="btn btn-primary btn-sm" title="Open verified PDF document">
+                          Open
+                        </a>
+                        <a href="${splitDownloadUrl}" class="btn btn-secondary btn-sm" title="Download verified PDF document">
+                          Download
+                        </a>
                         ${hasActiveToken ? `
-                          <a href="${viewUrl}" target="_blank" class="btn btn-primary btn-sm" title="Open verified PDF document">
-                            Open
-                          </a>
-                          <button type="button" class="btn btn-secondary btn-sm" onclick="copyLink('${viewUrl}')" title="Copy secure token URL">
+                          <button type="button" class="btn btn-secondary btn-sm" onclick="copyLink('${tokenUrl}')" title="Copy secure token URL">
                             Copy
                           </button>
                           <button type="button" class="btn btn-outline-burgundy btn-sm" onclick="revokeDocLink('${doc.id}')" title="Revoke access link">

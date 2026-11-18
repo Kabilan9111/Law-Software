@@ -96,6 +96,8 @@ class DocumentResponse(BaseModel):
     sha256_hash: Optional[str] = None
     created_at: datetime
     active_token: Optional[AccessTokenResponse] = None
+    view_url: Optional[str] = None
+    download_url: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
