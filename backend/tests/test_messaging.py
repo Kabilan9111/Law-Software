@@ -185,6 +185,7 @@ def test_excel_xlsx_parsing(tmp_path):
     xlsx_file = tmp_path / "clients.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
+    assert ws is not None
     ws.title = "Clients"
     ws.append(["Full Name", "Title", "Email", "Phone"])
     ws.append(["Adv. Rajesh Verma", "Adv.", "rajesh@verma.law", "+919876543211"])

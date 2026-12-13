@@ -15,6 +15,7 @@ from app.auth import router as auth_router, extract_token_from_request, decode_a
 from app.ocr_engine import is_tesseract_available
 from app.messaging.templates_seed import seed_default_templates
 from app.messaging.worker import recover_interrupted_jobs
+from app.messaging.dynamodb_tracking import dynamodb_tracking
 
 # Configure root logging
 logging.basicConfig(
@@ -40,6 +41,13 @@ async def lifespan(app: FastAPI):
         db.close()
     
     recover_interrupted_jobs()
+
+    # Check/create DynamoDB EmailTrackingHistory table on startup
+    try:
+        ddb_ready = dynamodb_tracking.ensure_table(wait_active=True)
+        logger.info(f"DynamoDB EmailTrackingHistory status: {'ACTIVE' if ddb_ready else 'Unavailable (fallback mode)'}")
+    except Exception as ex:
+        logger.warning(f"DynamoDB startup verification skipped/failed: {ex}")
 
     tess_status = "Available" if is_tesseract_available() else "Not Installed (Using Test Fallback)"
     logger.info(f"LexFlow backend initialized. Tesseract status: {tess_status}")

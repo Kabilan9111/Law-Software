@@ -13,6 +13,7 @@ from app.messaging.brevo_provider import BrevoEmailProvider
 from app.messaging.twilio_provider import TwilioWhatsAppProvider
 from app.messaging.suppression import is_email_suppressed, add_email_suppression
 from app.messaging.email_builder import build_legal_transactional_email
+from app.messaging.dynamodb_tracking import dynamodb_tracking
 from app.messaging.case_delivery import (
     find_latest_case_document_for_client,
     validate_and_prepare_case_attachment,
@@ -99,14 +100,30 @@ def execute_messaging_job_sync(job_id: str):
                         remaining.skip_reason = "Job cancelled by user"
                         remaining.failed_at = utc_now()
                         if channel == "email":
+                            cancel_ts = utc_now()
+                            cancel_details = json.dumps({"reason": "Job cancelled by user"})
                             evt = EmailDeliveryEvent(
                                 recipient_id=remaining.id,
                                 job_id=job.id,
                                 event_type="cancelled",
-                                event_timestamp=utc_now(),
-                                details=json.dumps({"reason": "Job cancelled by user"})
+                                event_timestamp=cancel_ts,
+                                details=cancel_details
                             )
                             db.add(evt)
+                            dynamodb_tracking.update_dispatch_status(
+                                remaining.id,
+                                status="cancelled",
+                                failed_at=remaining.failed_at,
+                                skip_reason=remaining.skip_reason,
+                            )
+                            dynamodb_tracking.put_event({
+                                "id": evt.id,
+                                "recipient_id": remaining.id,
+                                "job_id": job.id,
+                                "event_type": "cancelled",
+                                "event_timestamp": cancel_ts,
+                                "details": cancel_details,
+                            })
                 db.commit()
                 clear_cancellation_flag(job_id)
                 return
@@ -141,6 +158,16 @@ def execute_messaging_job_sync(job_id: str):
                             details=json.dumps({"reason": recipient.skip_reason, "email": to_email})
                         )
                         db.add(evt)
+                        dynamodb_tracking.update_dispatch_status(
+                            recipient.id, status="skipped", skip_reason=recipient.skip_reason
+                        )
+                        dynamodb_tracking.put_event({
+                            "recipient_id": recipient.id,
+                            "job_id": job.id,
+                            "event_type": "skipped",
+                            "event_timestamp": evt.event_timestamp,
+                            "details": evt.details,
+                        })
                         continue
 
                     # Check if Case PDF delivery is required for this campaign/job
@@ -166,6 +193,19 @@ def execute_messaging_job_sync(job_id: str):
                             details=json.dumps({"error": recipient.error_message, "client": client_identifier})
                         )
                         db.add(evt)
+                        dynamodb_tracking.update_dispatch_status(
+                            recipient.id,
+                            status="failed",
+                            failed_at=recipient.failed_at,
+                            error_message=recipient.error_message,
+                        )
+                        dynamodb_tracking.put_event({
+                            "recipient_id": recipient.id,
+                            "job_id": job.id,
+                            "event_type": "failed",
+                            "event_timestamp": evt.event_timestamp,
+                            "details": evt.details,
+                        })
                         continue
 
                     attachments_to_send = None
@@ -198,6 +238,19 @@ def execute_messaging_job_sync(job_id: str):
                                 details=json.dumps({"error": str(doc_err), "filename": getattr(doc, 'filename', '')})
                             )
                             db.add(evt)
+                            dynamodb_tracking.update_dispatch_status(
+                                recipient.id,
+                                status="failed",
+                                failed_at=recipient.failed_at,
+                                error_message=recipient.error_message,
+                            )
+                            dynamodb_tracking.put_event({
+                                "recipient_id": recipient.id,
+                                "job_id": job.id,
+                                "event_type": "failed",
+                                "event_timestamp": evt.event_timestamp,
+                                "details": evt.details,
+                            })
                             continue
 
                     # Deliverability Safe Tracking Pixel URL (Debounced, no spam-trigger CSS)
@@ -260,6 +313,24 @@ def execute_messaging_job_sync(job_id: str):
                             })
                         )
                         db.add(evt)
+                        dynamodb_tracking.update_dispatch_status(
+                            recipient.id,
+                            status=recipient.status,
+                            submitted_at=recipient.submitted_at,
+                            accepted_at=recipient.accepted_at,
+                            provider_message_id=recipient.provider_message_id,
+                            document_id=recipient.document_id,
+                            document_filename=recipient.document_filename,
+                            document_link=recipient.document_link,
+                        )
+                        dynamodb_tracking.put_event({
+                            "recipient_id": recipient.id,
+                            "job_id": job.id,
+                            "event_type": "sent",
+                            "event_timestamp": evt.event_timestamp,
+                            "provider_message_id": evt.provider_message_id,
+                            "details": evt.details,
+                        })
                     else:
                         recipient.status = "failed"
                         recipient.failed_at = utc_now()
@@ -273,6 +344,20 @@ def execute_messaging_job_sync(job_id: str):
                             details=json.dumps({"error": recipient.error_message})
                         )
                         db.add(evt)
+                        dynamodb_tracking.update_dispatch_status(
+                            recipient.id,
+                            status="failed",
+                            submitted_at=recipient.submitted_at,
+                            failed_at=recipient.failed_at,
+                            error_message=recipient.error_message,
+                        )
+                        dynamodb_tracking.put_event({
+                            "recipient_id": recipient.id,
+                            "job_id": job.id,
+                            "event_type": "failed",
+                            "event_timestamp": evt.event_timestamp,
+                            "details": evt.details,
+                        })
                         # If Brevo returned an explicit invalid email error, automatically suppress it
                         if recipient.error_message and any(k in (recipient.error_message or "").lower() for k in ["invalid email", "invalid_parameter", "not a valid"]):
                             add_email_suppression(db, to_email, reason="invalid_address", source="brevo_api_dispatch", details=recipient.error_message)
@@ -329,6 +414,25 @@ def execute_messaging_job_sync(job_id: str):
                 job.status = "completed"
             job.completed_at = utc_now()
             db.commit()
+            if channel == "email":
+                dynamodb_tracking.put_job({
+                    "id": job.id,
+                    "title": job.title,
+                    "channel": job.channel,
+                    "status": job.status,
+                    "total_recipients": job.total_recipients,
+                    "valid_recipients": job.valid_recipients,
+                    "processed_count": job.processed_count,
+                    "accepted_count": job.accepted_count,
+                    "delivered_count": job.delivered_count,
+                    "failed_count": job.failed_count,
+                    "skipped_count": job.skipped_count,
+                    "template_subject": job.template_subject,
+                    "source_filename": job.source_filename,
+                    "created_at": job.created_at,
+                    "started_at": job.started_at,
+                    "completed_at": job.completed_at,
+                })
 
         logger.info(
             f"Finished Job {job_id}. Status: {job.status} | Processed: {processed_count} | Accepted: {accepted_count} | Failed: {failed_count} | Skipped: {skipped_count}"

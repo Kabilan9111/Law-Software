@@ -44,6 +44,7 @@ from app.messaging.case_delivery import (
     validate_and_prepare_case_attachment
 )
 from app.messaging.brevo_sync import sync_brevo_events
+from app.messaging.dynamodb_tracking import dynamodb_tracking
 from app.messaging.suppression import (
     add_email_suppression,
     is_email_suppressed,
@@ -725,6 +726,50 @@ def create_messaging_job(
     db.commit()
     db.refresh(job)
 
+    if channel == "email" and dynamodb_tracking.is_available():
+        dynamodb_tracking.put_job({
+            "id": job.id,
+            "title": job.title,
+            "channel": job.channel,
+            "status": job.status,
+            "total_recipients": job.total_recipients,
+            "valid_recipients": job.valid_recipients,
+            "processed_count": job.processed_count,
+            "accepted_count": job.accepted_count,
+            "delivered_count": job.delivered_count,
+            "failed_count": job.failed_count,
+            "skipped_count": job.skipped_count,
+            "template_subject": job.template_subject,
+            "source_filename": job.source_filename,
+            "created_at": job.created_at,
+        })
+        saved_recs = db.query(MessagingRecipient).filter(MessagingRecipient.job_id == job.id).all()
+        for sr in saved_recs:
+            dynamodb_tracking.put_recipient_summary({
+                "id": sr.id,
+                "job_id": sr.job_id,
+                "campaign_title": job.title,
+                "channel": job.channel,
+                "row_index": sr.row_index,
+                "raw_name": sr.raw_name,
+                "raw_salutation": sr.raw_salutation,
+                "raw_email": sr.raw_email,
+                "raw_phone": sr.raw_phone,
+                "normalized_name": sr.normalized_name,
+                "normalized_salutation": sr.normalized_salutation,
+                "normalized_email": sr.normalized_email,
+                "normalized_phone": sr.normalized_phone,
+                "personalized_subject": sr.personalized_subject,
+                "status": sr.status,
+                "is_valid_for_channel": sr.is_valid_for_channel,
+                "skip_reason": sr.skip_reason,
+                "document_id": sr.document_id,
+                "document_filename": sr.document_filename,
+                "document_link": sr.document_link,
+                "created_at": sr.created_at,
+                "updated_at": sr.updated_at,
+            })
+
     # 7. Record Audit Log
     record_audit(
         db, "MESSAGING_JOB_DISPATCHED", request, job_id=job.id,
@@ -927,6 +972,10 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                 (MessagingRecipient.provider_message_id == msg_id) |
                 (MessagingRecipient.provider_message_id == f"<{msg_id}>")
             ).first()
+            if not recipient:
+                ddb_rid = dynamodb_tracking.find_recipient_id_by_message_id(msg_id)
+                if ddb_rid:
+                    recipient = db.query(MessagingRecipient).filter(MessagingRecipient.id == ddb_rid).first()
 
         if not recipient and email:
             recipient = (
@@ -1055,6 +1104,36 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
         db.add(evt)
         processed_count += 1
 
+        if mapped_event_type in ("email_opened", "email_clicked"):
+            dynamodb_tracking.record_email_open(
+                recipient_id=recipient.id,
+                event_ts=event_ts,
+                event_id=evt.id,
+                event_type=mapped_event_type,
+                provider_message_id=evt.provider_message_id,
+                details=evt.details,
+                dedup_window_seconds=0.0,
+            )
+        else:
+            dynamodb_tracking.update_dispatch_status(
+                recipient.id,
+                status=recipient.status,
+                accepted_at=recipient.accepted_at if mapped_event_type == "sent" else None,
+                delivered_at=recipient.delivered_at if mapped_event_type == "delivered" else None,
+                bounced_at=recipient.bounced_at if mapped_event_type == "bounced" else None,
+                failed_at=recipient.failed_at if mapped_event_type == "failed" else None,
+                error_message=recipient.error_message,
+            )
+            dynamodb_tracking.put_event({
+                "id": evt.id,
+                "recipient_id": recipient.id,
+                "job_id": recipient.job_id,
+                "event_type": mapped_event_type,
+                "event_timestamp": event_ts,
+                "provider_message_id": evt.provider_message_id,
+                "details": evt.details,
+            })
+
     db.commit()
     logger.info(f"Brevo webhook processed {processed_count} events successfully.")
     if not events_list or processed_count == 0:
@@ -1091,6 +1170,14 @@ def list_email_tracking_clients(
     Feature 2: Searchable, paginated list of clients with email-tracking records.
     Efficient backend grouping handles 1,500+ clients with one row per identified client.
     """
+    if dynamodb_tracking.is_available():
+        ddb_res = dynamodb_tracking.get_clients_tracking_paginated(
+            search=search,
+            status=status,
+            page=page,
+            page_size=actual_page_size,
+        )
+        return PaginatedClientsTrackingResponse(**ddb_res)
     # Group by client email to find latest created_at and email counts
     subq = (
         db.query(
@@ -1208,6 +1295,11 @@ def get_client_tracking_detail(
     Feature 2: Complete historical email timeline and delivery events for a specific client.
     """
     clean_email = client_email.strip().lower()
+    if dynamodb_tracking.is_available():
+        ddb_detail = dynamodb_tracking.get_client_tracking_detail(clean_email)
+        if not ddb_detail:
+            raise HTTPException(status_code=404, detail=f"No email tracking records found for client '{clean_email}'.")
+        return ClientTrackingDetail(**ddb_detail)
     recipients = (
         db.query(MessagingRecipient)
         .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
@@ -1316,6 +1408,13 @@ def get_batch_email_activity(
     pre-computed tracking indicators (email_opened, doc_opened, doc_downloaded).
     Ordered by creation date descending. Grouped by date on the frontend.
     """
+    if dynamodb_tracking.is_available():
+        return dynamodb_tracking.get_batch_email_activity(
+            search=search,
+            status_filter=status_filter,
+            page=page,
+            page_size=page_size,
+        )
     query = (
         db.query(MessagingRecipient)
         .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
@@ -1437,6 +1536,11 @@ def get_recipient_email_history(recipient_id: str, db: Session = Depends(get_db)
     Advanced recipient history: full email + document interaction timeline.
     Returns delivery events, pixel opens, and document access/download events from audit_logs.
     """
+    if dynamodb_tracking.is_available():
+        ddb_hist = dynamodb_tracking.get_recipient_email_history(recipient_id)
+        if not ddb_hist:
+            raise HTTPException(status_code=404, detail="Recipient not found.")
+        return ddb_hist
     r = db.query(MessagingRecipient).filter(MessagingRecipient.id == recipient_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="Recipient not found.")
@@ -1591,6 +1695,15 @@ async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depe
                 if not r.delivered_at:
                     r.delivered_at = now_ts
             db.commit()
+            dynamodb_tracking.record_email_open(
+                recipient_id=recipient_id,
+                event_ts=now_ts,
+                event_id=evt.id,
+                event_type="email_opened",
+                provider_message_id=r.provider_message_id,
+                details=evt.details,
+                dedup_window_seconds=0.0,
+            )
 
     # Minimal 1x1 transparent GIF bytes
     gif_bytes = (

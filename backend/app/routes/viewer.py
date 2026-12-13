@@ -14,6 +14,7 @@ from app.storage import storage
 from app.security import verify_access_token
 from app.audit import record_audit_event
 from app.models import AccessToken, MessagingRecipient, EmailDeliveryEvent, utc_now
+from app.messaging.dynamodb_tracking import dynamodb_tracking
 
 router = APIRouter(tags=["Document Access & Viewer"])
 logger = logging.getLogger("lexflow.viewer")
@@ -147,6 +148,15 @@ def access_document_by_token(
                 recipient.first_document_accessed_at = now_ts
             recipient.last_document_accessed_at = now_ts
             db.commit()
+            dynamodb_tracking.record_document_event(
+                recipient_id=recipient.id,
+                event_type="document_downloaded",
+                event_ts=now_ts,
+                event_id=evt.id,
+                job_id=recipient.job_id,
+                provider_message_id=recipient.provider_message_id,
+                details=evt.details,
+            )
         else:
             # Debounce raw iframe embed request if immediately following viewer HTML request (< 3s)
             last_view = db.query(EmailDeliveryEvent).filter(
@@ -185,6 +195,15 @@ def access_document_by_token(
                 recipient.last_document_accessed_at = now_ts
                 recipient.document_access_count = (recipient.document_access_count or 0) + 1
                 db.commit()
+                dynamodb_tracking.record_document_event(
+                    recipient_id=recipient.id,
+                    event_type="document_viewed",
+                    event_ts=now_ts,
+                    event_id=evt.id,
+                    job_id=recipient.job_id,
+                    provider_message_id=recipient.provider_message_id,
+                    details=evt.details,
+                )
 
     # 1. Attachment download request
     if download:

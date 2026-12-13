@@ -509,6 +509,7 @@ def test_missing_pdf_when_required_fails_safely(db_session):
 
     assert job.status in ["partially_failed", "failed"]
     assert recipient.status == "failed"
+    assert recipient.error_message is not None
     assert "No reliably associated case document found in Document Vault" in recipient.error_message
 
 

@@ -18,6 +18,7 @@ if sys.platform == "win32":
 import uuid
 import logging
 from pathlib import Path
+from typing import Any, Dict
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -38,8 +39,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("lexflow.live_s3_verify")
 
 
-def verify_live_s3() -> dict:
-    results = {
+def verify_live_s3() -> Dict[str, Any]:
+    results: Dict[str, Any] = {
         "credentials_found": False,
         "credential_type": None,
         "bucket_accessible": False,
@@ -61,7 +62,7 @@ def verify_live_s3() -> dict:
 
     # 1. Credential Check
     try:
-        session_kwargs = {"region_name": s3_service.region_name}
+        session_kwargs: Dict[str, Any] = {"region_name": s3_service.region_name}
         if getattr(settings, "AWS_PROFILE", None):
             session_kwargs["profile_name"] = settings.AWS_PROFILE
         if getattr(settings, "AWS_ACCESS_KEY_ID", None) and getattr(settings, "AWS_SECRET_ACCESS_KEY", None):

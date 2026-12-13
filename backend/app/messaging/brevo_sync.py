@@ -10,6 +10,7 @@ from sqlalchemy import desc
 from app.config import settings
 from app.models import MessagingRecipient, MessagingJob, EmailDeliveryEvent, utc_now
 from app.messaging.suppression import add_email_suppression
+from app.messaging.dynamodb_tracking import dynamodb_tracking
 
 logger = logging.getLogger("lexflow.messaging.brevo_sync")
 BREVO_EVENTS_API = "https://api.brevo.com/v3/smtp/statistics/events"
@@ -86,6 +87,10 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
                 (MessagingRecipient.provider_message_id == bare_msg_id) |
                 (MessagingRecipient.provider_message_id == bracket_msg_id)
             ).first()
+            if not recipient:
+                ddb_rid = dynamodb_tracking.find_recipient_id_by_message_id(bare_msg_id)
+                if ddb_rid:
+                    recipient = db.query(MessagingRecipient).filter(MessagingRecipient.id == ddb_rid).first()
 
         if not recipient and recipient_email:
             recipient = (
@@ -154,7 +159,28 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
         new_events_count += 1
         updated_recipients.add(recipient.id)
 
-        # Update recipient model state
+        # Update recipient model state & persist to DynamoDB
+        if mapped_type in ("email_opened", "email_clicked"):
+            dynamodb_tracking.record_email_open(
+                recipient_id=recipient.id,
+                event_ts=event_ts,
+                event_id=evt.id,
+                event_type=mapped_type,
+                provider_message_id=evt.provider_message_id,
+                details=evt.details,
+                dedup_window_seconds=0.0,
+            )
+        else:
+            dynamodb_tracking.put_event({
+                "id": evt.id,
+                "recipient_id": recipient.id,
+                "job_id": recipient.job_id,
+                "event_type": mapped_type,
+                "event_timestamp": event_ts,
+                "provider_message_id": evt.provider_message_id,
+                "details": evt.details,
+            })
+
         if mapped_type == "email_opened":
             if not recipient.first_opened_at or event_ts < (recipient.first_opened_at.replace(tzinfo=timezone.utc) if recipient.first_opened_at.tzinfo is None else recipient.first_opened_at):
                 recipient.first_opened_at = event_ts
@@ -183,11 +209,17 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
             recipient.status = "delivered"
             if not recipient.delivered_at:
                 recipient.delivered_at = event_ts
+            dynamodb_tracking.update_dispatch_status(
+                recipient.id, status="delivered", delivered_at=event_ts
+            )
 
         elif mapped_type == "bounced":
             recipient.status = "bounced"
             if not recipient.bounced_at:
                 recipient.bounced_at = event_ts
+            dynamodb_tracking.update_dispatch_status(
+                recipient.id, status="bounced", bounced_at=event_ts
+            )
             # If hard bounce, blocked, or spam, automatically suppress recipient email
             if event_name in ("hard_bounce", "hardbounces", "blocked", "spam", "unsubscribed"):
                 add_email_suppression(
@@ -202,6 +234,14 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
             recipient.status = "failed"
             if not recipient.failed_at:
                 recipient.failed_at = event_ts
+            dynamodb_tracking.update_dispatch_status(
+                recipient.id, status="failed", failed_at=event_ts
+            )
+
+        elif mapped_type == "sent":
+            dynamodb_tracking.update_dispatch_status(
+                recipient.id, status="sent", accepted_at=event_ts
+            )
 
     if new_events_count > 0:
         db.commit()

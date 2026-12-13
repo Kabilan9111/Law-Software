@@ -172,7 +172,7 @@ def generate_encrypted_pdf(output_path: str) -> None:
     page.insert_text(pymupdf.Point(50, 50), "Encrypted Confidential Document")
     doc.save(
         output_path,
-        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        encryption=getattr(pymupdf, "PDF_ENCRYPT_AES_256", 5),
         user_pw="password123",
         owner_pw="owner123"
     )
