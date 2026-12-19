@@ -142,7 +142,15 @@ def health_check():
         "storage_provider": "S3StorageProvider" if getattr(settings, "AWS_S3_BUCKET", None) else "LocalStorageProvider",
         "s3_bucket": settings.AWS_S3_BUCKET,
         "s3_region": settings.AWS_REGION,
-        "storage_dir": str(settings.STORAGE_BASE_DIR)
+        "storage_dir": str(settings.STORAGE_BASE_DIR),
+        "frontend": {
+            "dir": str(settings.FRONTEND_DIR),
+            "login_html": (settings.FRONTEND_DIR / "login.html").is_file(),
+            "index_html": (settings.FRONTEND_DIR / "index.html").is_file(),
+            "css": (settings.FRONTEND_DIR / "css").is_dir(),
+            "js": (settings.FRONTEND_DIR / "js").is_dir(),
+            "assets": (settings.FRONTEND_DIR / "assets").is_dir(),
+        },
     }
 
 # Mount Frontend static files
