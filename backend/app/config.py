@@ -24,7 +24,17 @@ class Settings:
         # Base directories
         self.PROJECT_ROOT = _PROJECT_ROOT
         self.BACKEND_DIR = Path(__file__).resolve().parent.parent
-        self.FRONTEND_DIR = self.PROJECT_ROOT / "frontend"
+        env_frontend = os.getenv("FRONTEND_DIR", "").strip()
+        frontend_candidates = [
+            Path(env_frontend) if env_frontend else None,
+            self.PROJECT_ROOT / "frontend",
+            Path.cwd() / "frontend",
+            self.BACKEND_DIR / "frontend",
+        ]
+        self.FRONTEND_DIR = next(
+            (p for p in frontend_candidates if p is not None and (p / "login.html").exists()),
+            self.PROJECT_ROOT / "frontend",
+        )
 
         # Environment
         self.APP_ENV = os.getenv("APP_ENV", "development")
