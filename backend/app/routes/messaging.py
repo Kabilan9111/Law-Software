@@ -4,7 +4,7 @@ import uuid
 import logging
 from pathlib import Path
 from typing import List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Request, status
 from sqlalchemy.orm import Session
@@ -43,7 +43,7 @@ from app.messaging.case_delivery import (
     inject_case_document_link,
     validate_and_prepare_case_attachment
 )
-from app.messaging.brevo_sync import sync_brevo_events
+from app.messaging.brevo_sync import sync_brevo_events, _send_time
 from app.messaging.dynamodb_tracking import dynamodb_tracking
 from app.messaging.suppression import (
     add_email_suppression,
@@ -977,8 +977,8 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                 if ddb_rid:
                     recipient = db.query(MessagingRecipient).filter(MessagingRecipient.id == ddb_rid).first()
 
-        if not recipient and email:
-            recipient = (
+        if not recipient and not msg_id and email:
+            candidate = (
                 db.query(MessagingRecipient)
                 .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
                 .filter(MessagingJob.channel == "email")
@@ -986,6 +986,10 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
                 .order_by(MessagingRecipient.created_at.desc())
                 .first()
             )
+            if candidate:
+                cand_send_ts = _send_time(candidate)
+                if cand_send_ts is None or (event_ts and event_ts >= cand_send_ts):
+                    recipient = candidate
 
         if not recipient:
             logger.info(f"Brevo webhook: No matching recipient found for message_id='{msg_id}', email='{email}'.")
@@ -1035,6 +1039,10 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
         elif event_name in ("opened", "unique_opened"):
             mapped_event_type = "email_opened"
             open_ts = event_ts or utc_now()
+            send_ts = _send_time(recipient)
+            if send_ts and open_ts < (send_ts - timedelta(seconds=60)):
+                logger.info(f"Brevo webhook: Skipping email_opened event predating send time for recipient {recipient.id}.")
+                continue
             if not recipient.first_opened_at:
                 recipient.first_opened_at = open_ts
             recipient.last_opened_at = open_ts
@@ -1047,6 +1055,10 @@ async def brevo_delivery_webhook(request: Request, db: Session = Depends(get_db)
         elif event_name in ("click", "clicks"):
             mapped_event_type = "email_clicked"
             click_ts = event_ts or utc_now()
+            send_ts = _send_time(recipient)
+            if send_ts and click_ts < (send_ts - timedelta(seconds=60)):
+                logger.info(f"Brevo webhook: Skipping email_clicked event predating send time for recipient {recipient.id}.")
+                continue
             if not recipient.first_opened_at:
                 recipient.first_opened_at = click_ts
             if not recipient.last_opened_at:
@@ -1661,7 +1673,10 @@ async def tracking_pixel(recipient_id: str, request: Request, db: Session = Depe
         ).order_by(EmailDeliveryEvent.event_timestamp.desc()).first()
 
         should_record = True
-        if last_open and last_open.event_timestamp:
+        send_ts = _send_time(r)
+        if send_ts and now_ts < (send_ts - timedelta(seconds=60)):
+            should_record = False
+        if should_record and last_open and last_open.event_timestamp:
             ts = last_open.event_timestamp
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)

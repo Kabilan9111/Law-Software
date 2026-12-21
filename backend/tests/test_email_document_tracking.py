@@ -377,6 +377,7 @@ def test_brevo_sync_reconciles_open_and_click_events(db_session):
         raw_email="synctest@example.com",
         normalized_email="synctest@example.com",
         provider_message_id=test_msg_id,
+        submitted_at=datetime(2026, 11, 7, 11, 55, 0, tzinfo=timezone.utc),
         status="sent",
         open_count=0
     )
@@ -425,4 +426,82 @@ def test_brevo_sync_reconciles_open_and_click_events(db_session):
     with patch("httpx.Client.get", return_value=mock_resp):
         res2 = sync_brevo_events(db_session, limit=10, email="synctest@example.com")
         assert res2["new_events"] == 0  # No duplicates created
+
+
+def test_brevo_sync_ignores_old_open_with_unknown_message_id(db_session):
+    """
+    Recipient sent at T: an open event at T - 7 days with an unknown messageId must be ignored,
+    while an open at T + 5 minutes with the matching messageId sets first_opened_at = T + 5m and open_count = 1.
+    """
+    from app.messaging.brevo_sync import sync_brevo_events
+
+    send_t = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+    old_open_t = send_t - timedelta(days=7)
+    real_open_t = send_t + timedelta(minutes=5)
+
+    job = MessagingJob(
+        id=str(uuid.uuid4()),
+        channel="email",
+        title="Guard Test Campaign",
+        template_subject="Guard",
+        template_body="Body",
+        status="sent",
+        total_recipients=1,
+    )
+    db_session.add(job)
+
+    test_email = f"guard-{uuid.uuid4().hex[:8]}@example.com"
+    real_msg_id = f"<real-{uuid.uuid4().hex[:8]}@brevo.com>"
+    unknown_msg_id = f"<old-unknown-{uuid.uuid4().hex[:8]}@brevo.com>"
+
+    rec = MessagingRecipient(
+        id=str(uuid.uuid4()),
+        job_id=job.id,
+        raw_name="Guard Client",
+        normalized_name="Guard Client",
+        raw_email=test_email,
+        normalized_email=test_email,
+        provider_message_id=real_msg_id,
+        submitted_at=send_t,
+        accepted_at=send_t,
+        created_at=send_t,
+        status="sent",
+        open_count=0,
+    )
+    db_session.add(rec)
+    db_session.commit()
+
+    mock_events = [
+        {
+            "email": test_email,
+            "date": old_open_t.isoformat(),
+            "messageId": unknown_msg_id,
+            "event": "opened",
+            "ip": "1.2.3.4",
+        },
+        {
+            "email": test_email,
+            "date": real_open_t.isoformat(),
+            "messageId": real_msg_id,
+            "event": "opened",
+            "ip": "1.2.3.4",
+        },
+    ]
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"events": mock_events}
+
+    with patch("httpx.Client.get", return_value=mock_resp):
+        res = sync_brevo_events(db_session, limit=10, email=test_email)
+        assert res["success"] is True
+        assert res["new_events"] == 1
+
+    db_session.refresh(rec)
+    first_opened = rec.first_opened_at
+    assert first_opened is not None
+    if first_opened.tzinfo is None:
+        first_opened = first_opened.replace(tzinfo=timezone.utc)
+    assert first_opened == real_open_t
+    assert rec.open_count == 1
 

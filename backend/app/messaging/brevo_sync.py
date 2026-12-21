@@ -1,7 +1,7 @@
 import logging
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List, Set
 import httpx
 from sqlalchemy.orm import Session
@@ -14,6 +14,23 @@ from app.messaging.dynamodb_tracking import dynamodb_tracking
 
 logger = logging.getLogger("lexflow.messaging.brevo_sync")
 BREVO_EVENTS_API = "https://api.brevo.com/v3/smtp/statistics/events"
+
+
+def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _send_time(recipient: MessagingRecipient) -> Optional[datetime]:
+    """Returns the earliest available send/creation timestamp (UTC-aware) for a recipient."""
+    candidates = [
+        _to_utc(recipient.submitted_at),
+        _to_utc(recipient.accepted_at),
+        _to_utc(recipient.created_at),
+    ]
+    valid = [c for c in candidates if c is not None]
+    return min(valid) if valid else None
 
 
 def parse_brevo_timestamp(ts_val: Any) -> datetime:
@@ -92,8 +109,8 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
                 if ddb_rid:
                     recipient = db.query(MessagingRecipient).filter(MessagingRecipient.id == ddb_rid).first()
 
-        if not recipient and recipient_email:
-            recipient = (
+        if not recipient and not bare_msg_id and recipient_email:
+            candidate = (
                 db.query(MessagingRecipient)
                 .join(MessagingJob, MessagingRecipient.job_id == MessagingJob.id)
                 .filter(MessagingJob.channel == "email")
@@ -101,6 +118,10 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
                 .order_by(MessagingRecipient.created_at.desc())
                 .first()
             )
+            if candidate:
+                cand_send_ts = _send_time(candidate)
+                if cand_send_ts is None or event_ts >= cand_send_ts:
+                    recipient = candidate
 
         if not recipient:
             continue
@@ -119,6 +140,14 @@ def sync_brevo_events(db: Session, limit: int = 100, email: Optional[str] = None
             mapped_type = "failed"
         elif event_name in ("requests", "sent"):
             mapped_type = "sent"
+
+        if mapped_type in ("email_opened", "email_clicked"):
+            send_ts = _send_time(recipient)
+            if send_ts and event_ts < (send_ts - timedelta(seconds=60)):
+                logger.info(
+                    f"Brevo sync: Skipping {mapped_type} event predating send time for recipient {recipient.id}."
+                )
+                continue
 
         # Check idempotency: avoid inserting exact duplicate events within a 5-second window
         duplicate = False
