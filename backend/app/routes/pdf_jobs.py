@@ -19,6 +19,7 @@ from app.schemas import (
 from app.storage import storage
 from app.detector import detect_cases_in_pdf, recalculate_case_ranges, validate_case_partitioning
 from app.splitter import split_pdf_for_case
+from app.messaging.case_delivery import extract_client_name_from_pages
 from app.security import create_document_token, build_document_urls
 from app.audit import record_audit_event
 
@@ -150,11 +151,28 @@ def process_pdf_split_task(job_id: str):
             temp_source_path = source_file
         source_abs_path = str(source_file)
         total_cases = len(cases)
+        used_seqs: set = set()
+        src_texts: List[str] = []
+        try:
+            with pymupdf.open(source_abs_path) as src_pdf:
+                src_texts = [str(page.get_text("text") or "") for page in src_pdf]
+        except Exception as tex_err:
+            logger.warning(f"Could not pre-read page texts for job {job.id}: {tex_err}")
 
         for idx, case in enumerate(cases):
             pct = int(((idx) / max(total_cases, 1)) * 95)
             job.progress_percent = pct
-            job.current_stage = f"Splitting Case {idx+1}/{total_cases}: {case.case_reference} - {case.sequence_number}"
+
+            split_seq = case.sequence_number
+            if split_seq in used_seqs:
+                split_seq = max(used_seqs) + 1
+            used_seqs.add(split_seq)
+
+            case_pages = src_texts[case.start_page - 1 : case.end_page] if src_texts else []
+            extracted_client = extract_client_name_from_pages(case_pages)
+            doc_case_ref = extracted_client or case.case_reference
+
+            job.current_stage = f"Splitting Case {idx+1}/{total_cases}: {doc_case_ref} - {split_seq}"
             db.commit()
 
             try:
@@ -163,8 +181,8 @@ def process_pdf_split_task(job_id: str):
                     source_pdf_path=source_abs_path,
                     job_id=job.id,
                     case_id=case.id,
-                    case_ref=case.case_reference,
-                    sequence_num=case.sequence_number,
+                    case_ref=doc_case_ref,
+                    sequence_num=split_seq,
                     start_page=case.start_page,
                     end_page=case.end_page
                 )
@@ -179,8 +197,8 @@ def process_pdf_split_task(job_id: str):
                     doc_record = Document(
                         job_id=job.id,
                         case_id=case.id,
-                        case_reference=case.case_reference,
-                        sequence_number=case.sequence_number,
+                        case_reference=doc_case_ref,
+                        sequence_number=split_seq,
                         start_page=case.start_page,
                         end_page=case.end_page,
                         page_count=split_result["page_count"],

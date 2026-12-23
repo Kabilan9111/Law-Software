@@ -25,6 +25,12 @@ CITATION_TRIGGERS = [
 ]
 CITATION_REGEX = re.compile(r'|'.join(CITATION_TRIGGERS), re.IGNORECASE)
 
+# Date patterns that must never be mistaken for case sequence numbers (e.g. 14.12.2026, 14-12-2026, 2026-12-14)
+DATE_LIKE_REGEX = re.compile(
+    r'^(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}[./-]\d{1,2}[./-]\d{1,2})$'
+)
+DATE_PREFIX_REGEX = re.compile(r'^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b')
+
 # Prefixes that indicate an internal attachment or section rather than a case boundary
 NON_CASE_PREFIXES = re.compile(
     r'^(?:annexure|exhibit|schedule|appendix|section|clause|rule|para|order|article|page|p\.)\b',
@@ -136,6 +142,10 @@ def find_markers_on_page(
                 for match in regex.finditer(b_text):
                     ref_id = match.group(1).strip()
                     seq_str = match.group(2).strip()
+                    raw_m = match.group(0).strip()
+
+                    if DATE_LIKE_REGEX.match(raw_m) or DATE_PREFIX_REGEX.match(ref_id) or re.fullmatch(r'[\d./\s]+', ref_id):
+                        continue
 
                     try:
                         seq_num = int(seq_str)
@@ -163,6 +173,11 @@ def find_markers_on_page(
         for match in regex.finditer(norm_text):
             ref_id = match.group(1).strip()
             seq_str = match.group(2).strip()
+            raw_m = match.group(0).strip()
+
+            if DATE_LIKE_REGEX.match(raw_m) or DATE_PREFIX_REGEX.match(ref_id) or re.fullmatch(r'[\d./\s]+', ref_id):
+                continue
+
             try:
                 seq_num = int(seq_str)
             except ValueError:

@@ -4,6 +4,7 @@ import json
 import uuid
 import base64
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple, List, Set
 from datetime import datetime, timezone
@@ -23,6 +24,69 @@ logger = logging.getLogger("lexflow.messaging.case_delivery")
 # In-memory page text cache to ensure fast matching across bulk recipient batches
 # Maps (file_path_str, mtime) -> List[str] of page texts
 _PDF_PAGE_TEXT_CACHE: Dict[Tuple[str, float], List[str]] = {}
+
+# Bounded LRU cache for split Document page texts (max 300 documents)
+_DOC_TEXT_CACHE: "OrderedDict[Tuple[str, str], List[str]]" = OrderedDict()
+_DOC_TEXT_CACHE_MAX = 300
+
+_CLIENT_EXCLUDE_TERMS = re.compile(
+    r'\b(?:bank|hdfc|icici|sbi|axis|kotak|limited|ltd|pvt|associates|advocate|advocates|chambers|lexflow|arbitrator|tribunal|sir|madam|valued\s+client|notice|dated|subject|reference)\b',
+    re.IGNORECASE,
+)
+
+_CLIENT_EXTRACT_PATTERNS = [
+    re.compile(
+        r'\b(?:Borrower|Co-Borrower|Respondent|Noticee|Debtor|Guarantor|Defendant|Customer|Client)\s*(?:Name)?\s*[:\-–]\s*(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Sri\.?|Smt\.?|M/s\.?)?\s*([A-Z][A-Za-z.\s]{2,60})',
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r'\bTo\s*,?\s*\n+\s*(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Sri\.?|Smt\.?)?\s*([A-Z][A-Za-z.\s]{2,60})',
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r'\bDear\s+(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Sri\.?|Smt\.?)?\s*([A-Z][A-Za-z.\s]{2,60}?)(?:,|\n|$)',
+        re.IGNORECASE,
+    ),
+]
+
+
+def extract_client_name_from_pages(texts: List[str]) -> Optional[str]:
+    """
+    Confidently extracts the recipient/client name from a split case's page texts.
+    Returns None if no clear match is found or if the candidate looks like a bank/firm/advocate name.
+    """
+    if not texts:
+        return None
+    joined = "\n".join(t for t in texts if t)
+    for pat in _CLIENT_EXTRACT_PATTERNS:
+        for m in pat.finditer(joined):
+            raw = m.group(1).splitlines()[0].strip(" ,.;:-–—\t\r\n")
+            raw = re.sub(r'\s+', ' ', raw).strip()
+            if len(raw) < 3 or len(raw) > 60:
+                continue
+            if re.search(r'\d', raw):
+                continue
+            if _CLIENT_EXCLUDE_TERMS.search(raw):
+                continue
+            return raw
+    return None
+
+
+def _get_split_document_texts(doc: Document) -> List[str]:
+    """Reads and caches a split Document's page texts in a bounded LRU cache (max 300 docs)."""
+    key = (str(doc.id), str(doc.storage_key or ""))
+    if key in _DOC_TEXT_CACHE:
+        _DOC_TEXT_CACHE.move_to_end(key)
+        return _DOC_TEXT_CACHE[key]
+
+    disk_p = resolve_pdf_disk_path(doc.storage_key)
+    if not disk_p:
+        return []
+    texts = get_pdf_page_texts(disk_p)
+    _DOC_TEXT_CACHE[key] = texts
+    if len(_DOC_TEXT_CACHE) > _DOC_TEXT_CACHE_MAX:
+        _DOC_TEXT_CACHE.popitem(last=False)
+    return texts
 
 
 def to_comparable_utc(dt: Optional[datetime]) -> datetime:
@@ -336,25 +400,34 @@ def find_latest_case_document_for_client(
     candidate_documents: List[Document] = []
 
     # --------------------------------------------------------------------------
-    # Step A: Check Existing Individual Documents in Document Vault
+    # Step A: Check Existing Individual Split Documents in Document Vault
     # --------------------------------------------------------------------------
+    split_filter = (Document.document_type == None) | (Document.document_type != "original")
+
+    def _matches_recipient_safety(doc_obj: Document) -> bool:
+        if not name_regex:
+            return True
+        if name_regex.search(doc_obj.case_reference or "") or name_regex.search(doc_obj.filename or ""):
+            return True
+        return any(name_regex.search(t) for t in _get_split_document_texts(doc_obj))
+
     if candidate_keys:
         direct_matches = db.query(Document).filter(
+            split_filter,
             func.lower(func.trim(Document.case_reference)).in_(candidate_keys)
         ).all()
 
         for d in direct_matches:
-            if check_pdf_file_exists(d.storage_key):
-                # Ensure it is an individual case document (e.g. not a 200-page combined file)
+            if check_pdf_file_exists(d.storage_key) and _matches_recipient_safety(d):
                 candidate_documents.append(d)
 
-    # Also search by name pattern in standalone Document records if not found by exact key
+    # Also search by name pattern / cached split-document page text if not found by exact key
     if not candidate_documents and name_regex:
         tokens = [t for t in re.findall(r'[A-Za-z0-9]+', clean_name) if len(t) >= 3]
         if tokens:
             from sqlalchemy import or_
             token_filters = [or_(Document.case_reference.ilike(f"%{tok}%"), Document.filename.ilike(f"%{tok}%")) for tok in tokens]
-            vault_docs = db.query(Document).filter(Document.page_count <= 25, or_(*token_filters)).limit(25).all()
+            vault_docs = db.query(Document).filter(split_filter, Document.page_count <= 25, or_(*token_filters)).limit(25).all()
         else:
             vault_docs = []
 
@@ -363,20 +436,34 @@ def find_latest_case_document_for_client(
                 if check_pdf_file_exists(vd.storage_key):
                     candidate_documents.append(vd)
                     continue
-            # Check text of small vault documents
-            disk_p = resolve_pdf_disk_path(vd.storage_key)
-            if disk_p:
-                p_texts = get_pdf_page_texts(disk_p)
-                if any(name_regex.search(t) for t in p_texts):
+            if any(name_regex.search(t) for t in _get_split_document_texts(vd)):
+                candidate_documents.append(vd)
+
+        # Fallback: scan split documents' own cached page text (each split PDF read at most once)
+        if not candidate_documents:
+            recent_splits = (
+                db.query(Document)
+                .filter(split_filter, Document.page_count <= 25)
+                .order_by(Document.created_at.desc())
+                .limit(200)
+                .all()
+            )
+            for vd in recent_splits:
+                if any(name_regex.search(t) for t in _get_split_document_texts(vd)):
                     candidate_documents.append(vd)
 
     # --------------------------------------------------------------------------
-    # Step B: Search Inside Combined PDFs in Document Vault (PDFJobs)
+    # Step B: Search Inside Combined PDFs in Document Vault (PDFJobs) as Last Resort
     # --------------------------------------------------------------------------
     if not candidate_documents and name_regex:
-        # Query uploaded combined PDF jobs, newest first
+        jobs_with_splits = set(
+            row[0] for row in db.query(Document.job_id).filter(split_filter).distinct().all()
+        )
+        # Query uploaded combined PDF jobs that have not already been split into Documents
         pdf_jobs = db.query(PDFJob).order_by(PDFJob.created_at.desc()).limit(15).all()
         for pj in pdf_jobs:
+            if pj.id in jobs_with_splits:
+                continue
             extracted_doc = search_and_extract_from_combined_pdf(db, pj, clean_name, name_regex)
             if extracted_doc:
                 candidate_documents.append(extracted_doc)
