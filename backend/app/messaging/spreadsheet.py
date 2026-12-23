@@ -103,7 +103,8 @@ def auto_guess_column_mapping(columns: List[str]) -> Dict[str, Optional[str]]:
         "name_col": "",
         "email_col": None,
         "phone_col": None,
-        "salutation_col": None
+        "salutation_col": None,
+        "case_ref_col": None,
     }
 
     cols_lower = {col: col.lower().strip().replace("_", " ").replace("-", " ") for col in columns}
@@ -135,6 +136,12 @@ def auto_guess_column_mapping(columns: List[str]) -> Dict[str, Optional[str]]:
     for col, lower in cols_lower.items():
         if any(k in lower for k in ["salutation", "title", "prefix", "honorific"]):
             mapping["salutation_col"] = col
+            break
+
+    # Optional case number / reference patterns
+    for col, lower in cols_lower.items():
+        if any(k in lower for k in ["case no", "case number", "case ref", "loan no", "loan account", "arb no", "reference"]):
+            mapping["case_ref_col"] = col
             break
 
     # Fallback for name_col if still empty: choose first column
@@ -258,6 +265,7 @@ def extract_and_validate_all_rows(
     email_col = mapping.get("email_col")
     phone_col = mapping.get("phone_col")
     salutation_col = mapping.get("salutation_col")
+    case_ref_col = mapping.get("case_ref_col")
 
     seen_emails: Dict[str, int] = {}
     seen_phones: Dict[str, int] = {}
@@ -273,6 +281,7 @@ def extract_and_validate_all_rows(
         raw_salutation = clean_cell_str(row_dict.get(salutation_col)) if salutation_col else ""
         raw_email = clean_cell_str(row_dict.get(email_col)) if email_col else ""
         raw_phone = clean_cell_str(row_dict.get(phone_col)) if phone_col else ""
+        raw_case_ref = clean_cell_str(row_dict.get(case_ref_col)) if case_ref_col else ""
 
         # Validate Email
         norm_email, email_err = validate_email_address(raw_email) if (email_col and raw_email) else (None, "Empty or invalid email" if email_col else "No email column mapped")
@@ -280,7 +289,7 @@ def extract_and_validate_all_rows(
         if norm_email:
             if norm_email in seen_emails:
                 is_dup_email = True
-                email_err = f"Duplicate email address (first seen on row {seen_emails[norm_email]})"
+                email_err = f"Duplicate email (also on row {seen_emails[norm_email]}) – allowed only with a separate case document"
             else:
                 seen_emails[norm_email] = row_idx
 
@@ -300,9 +309,10 @@ def extract_and_validate_all_rows(
             "raw_salutation": raw_salutation,
             "raw_email": raw_email,
             "raw_phone": raw_phone,
+            "raw_case_ref": raw_case_ref,
             "normalized_email": norm_email,
             "normalized_phone": norm_phone,
-            "is_valid_email": (norm_email is not None and not is_dup_email),
+            "is_valid_email": (norm_email is not None),
             "email_skip_reason": email_err,
             "is_duplicate_email": is_dup_email,
             "is_valid_phone": (norm_phone is not None and not is_dup_phone),

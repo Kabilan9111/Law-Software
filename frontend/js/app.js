@@ -2255,6 +2255,7 @@ async function handleMessagingFileUpload(file) {
     msgState.fileId = data.file_id;
     msgState.filename = data.filename;
     msgState.columns = data.columns;
+    msgState.caseRefCol = (data.suggested_mapping && data.suggested_mapping.case_ref_col) ? data.suggested_mapping.case_ref_col : null;
 
     // Update UI elements
     if (badge) {
@@ -2339,7 +2340,8 @@ async function validateCurrentSpreadsheet() {
           name_col: nameCol,
           salutation_col: salutationCol,
           email_col: emailCol,
-          phone_col: phoneCol
+          phone_col: phoneCol,
+          case_ref_col: msgState.caseRefCol || null
         },
         default_salutation: fallbackSal,
         default_name: fallbackName
@@ -2470,7 +2472,13 @@ function renderClientListSection() {
 
     let statusBadge = '';
     if (isEligible) {
-      statusBadge = '<span class="badge badge-confident">Eligible</span>';
+      if (channel === 'email' && r.is_duplicate_email) {
+        const rowMatch = (skipReason || '').match(/row\s+(\d+)/i);
+        const dupLabel = rowMatch ? `Duplicate email – separate case (row ${rowMatch[1]})` : 'Duplicate email – separate case';
+        statusBadge = `<span class="badge badge-warning" title="${escapeHtml(skipReason || dupLabel)}">${escapeHtml(dupLabel)}</span>`;
+      } else {
+        statusBadge = '<span class="badge badge-confident">Eligible</span>';
+      }
     } else {
       statusBadge = `<span class="badge badge-danger" title="${escapeHtml(skipReason || 'Ineligible for channel')}">${escapeHtml(skipReason || 'Ineligible')}</span>`;
     }
@@ -2989,7 +2997,8 @@ async function dispatchBulkCampaign() {
           name_col: nameCol,
           salutation_col: salutationCol,
           email_col: emailCol,
-          phone_col: phoneCol
+          phone_col: phoneCol,
+          case_ref_col: msgState.caseRefCol || null
         },
         subject: subject,
         body: body,

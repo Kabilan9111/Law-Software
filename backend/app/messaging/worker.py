@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from app.database import SessionLocal
-from app.models import MessagingJob, MessagingRecipient, EmailDeliveryEvent, utc_now
+from app.models import MessagingJob, MessagingRecipient, EmailDeliveryEvent, Document, utc_now
 from app.config import settings
 from app.messaging.brevo_provider import BrevoEmailProvider
 from app.messaging.twilio_provider import TwilioWhatsAppProvider
@@ -80,6 +80,14 @@ def execute_messaging_job_sync(job_id: str):
         total = len(recipients)
         batch_size = max(1, settings.MESSAGING_BATCH_SIZE)
         batch_delay = settings.MESSAGING_BATCH_DELAY_SECONDS
+
+        email_counts: dict = {}
+        if channel == "email":
+            for rec_item in recipients:
+                if rec_item.is_valid_for_channel and rec_item.normalized_email:
+                    em = rec_item.normalized_email.strip().lower()
+                    email_counts[em] = email_counts.get(em, 0) + 1
+        seen_email_docs: dict = {}
 
         processed_count = 0
         accepted_count = 0
@@ -175,7 +183,47 @@ def execute_messaging_job_sync(job_id: str):
 
                     # Feature 1: Find client's latest associated case PDF in Document Vault
                     client_identifier = recipient.normalized_name or recipient.raw_name or ""
-                    doc = find_latest_case_document_for_client(db, client_name=client_identifier)
+                    doc = None
+                    if recipient.document_id:
+                        doc = db.query(Document).filter(Document.id == recipient.document_id).first()
+                    if not doc:
+                        doc = find_latest_case_document_for_client(db, client_name=client_identifier)
+
+                    # Server-side guard for duplicate email addresses in the same campaign
+                    if email_counts.get(to_email, 0) > 1:
+                        dup_skip_reason = None
+                        if not doc:
+                            dup_skip_reason = "Duplicate email – no separate case document found"
+                        elif (to_email, doc.id) in seen_email_docs:
+                            first_row = seen_email_docs[(to_email, doc.id)]
+                            dup_skip_reason = f"Duplicate email – same case document as row {first_row}"
+                        else:
+                            seen_email_docs[(to_email, doc.id)] = recipient.row_index
+
+                        if dup_skip_reason:
+                            recipient.status = "skipped"
+                            recipient.skip_reason = dup_skip_reason
+                            skipped_count += 1
+                            processed_count += 1
+                            evt = EmailDeliveryEvent(
+                                recipient_id=recipient.id,
+                                job_id=job.id,
+                                event_type="skipped",
+                                event_timestamp=utc_now(),
+                                details=json.dumps({"reason": dup_skip_reason, "email": to_email})
+                            )
+                            db.add(evt)
+                            dynamodb_tracking.update_dispatch_status(
+                                recipient.id, status="skipped", skip_reason=dup_skip_reason
+                            )
+                            dynamodb_tracking.put_event({
+                                "recipient_id": recipient.id,
+                                "job_id": job.id,
+                                "event_type": "skipped",
+                                "event_timestamp": evt.event_timestamp,
+                                "details": evt.details,
+                            })
+                            continue
                     
                     if not doc and is_pdf_required:
                         recipient.status = "failed"

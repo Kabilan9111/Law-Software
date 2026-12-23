@@ -155,6 +155,7 @@ class ColumnMapping(BaseModel):
     email_col: Optional[str] = None
     phone_col: Optional[str] = None
     salutation_col: Optional[str] = None
+    case_ref_col: Optional[str] = None
 
 class SpreadsheetUploadResponse(BaseModel):
     file_id: str

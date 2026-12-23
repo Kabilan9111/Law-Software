@@ -146,7 +146,8 @@ async def upload_spreadsheet(
                 name_col=suggested.get("name_col") or (columns[0] if columns else ""),
                 email_col=suggested.get("email_col"),
                 phone_col=suggested.get("phone_col"),
-                salutation_col=suggested.get("salutation_col")
+                salutation_col=suggested.get("salutation_col"),
+                case_ref_col=suggested.get("case_ref_col"),
             )
         )
 
@@ -160,6 +161,58 @@ async def upload_spreadsheet(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to parse spreadsheet: {str(ex)}"
         )
+
+
+def _apply_duplicate_email_document_rule(
+    db: Session,
+    records: List[dict],
+    fallback_salutation: str = "",
+    fallback_name: str = "Valued Client"
+) -> None:
+    """
+    For rows sharing a normalized email address, allow each row only if a separate
+    case document is found for it (not already used by another row with the same email).
+    Rows with unique emails do not trigger any document lookup here.
+    """
+    email_counts: dict = {}
+    for r in records:
+        ne = r.get("normalized_email")
+        if r.get("is_valid_email") and ne:
+            email_counts[ne] = email_counts.get(ne, 0) + 1
+
+    if not any(cnt > 1 for cnt in email_counts.values()):
+        return
+
+    seen_email_docs: dict = {}
+    for r in records:
+        ne = r.get("normalized_email")
+        if not r.get("is_valid_email") or not ne or email_counts.get(ne, 0) <= 1:
+            continue
+
+        _, clean_name = extract_salutation_and_clean_name(
+            r.get("raw_name") or "",
+            r.get("raw_salutation") or "",
+            fallback_salutation,
+            fallback_name,
+        )
+        client_ref = (r.get("raw_case_ref") or "").strip() or None
+        doc = find_latest_case_document_for_client(
+            db,
+            client_name=clean_name or r.get("raw_name") or "",
+            client_reference=client_ref,
+        )
+        if not doc:
+            r["is_valid_email"] = False
+            r["email_skip_reason"] = "Duplicate email – no separate case document found"
+            continue
+
+        doc_key = (ne, doc.id)
+        if doc_key in seen_email_docs:
+            first_row = seen_email_docs[doc_key]
+            r["is_valid_email"] = False
+            r["email_skip_reason"] = f"Duplicate email – same case document as row {first_row}"
+        else:
+            seen_email_docs[doc_key] = r["row_index"]
 
 
 # --- 2. Column Mapping & Data Validation ---
@@ -185,6 +238,12 @@ def validate_spreadsheet(
             file_path=file_path,
             mapping=mapping_dict,
             default_country_code=settings.DEFAULT_COUNTRY_CODE
+        )
+        _apply_duplicate_email_document_rule(
+            db,
+            records,
+            fallback_salutation=payload.default_salutation or "",
+            fallback_name=payload.default_name or "Valued Client",
         )
 
         valid_email_count = sum(1 for r in records if r["is_valid_email"])
@@ -358,7 +417,8 @@ def preview_personalized_messages(
 
         if channel == "email":
             client_id = rendered["name"] or raw_name
-            doc = find_latest_case_document_for_client(db, client_name=client_id)
+            client_ref = (r.get("raw_case_ref") or r.get("case_ref") or "").strip() or None
+            doc = find_latest_case_document_for_client(db, client_name=client_id, client_reference=client_ref)
             if doc:
                 doc_fn = doc.filename
                 doc_ts = doc.created_at
@@ -472,6 +532,13 @@ def preflight_documents_check(
             mapping=payload.mapping.model_dump() if payload.mapping else {},
             default_country_code=settings.DEFAULT_COUNTRY_CODE
         )
+        if channel == "email":
+            _apply_duplicate_email_document_rule(
+                db,
+                records,
+                fallback_salutation=payload.fallback_salutation or "",
+                fallback_name=payload.fallback_name or "Valued Client",
+            )
 
         records_by_idx = {r["row_index"]: r for r in records}
         target_records = []
@@ -497,7 +564,12 @@ def preflight_documents_check(
             is_missing = False
 
             if channel == "email":
-                doc = find_latest_case_document_for_client(db, client_name=clean_name or r["raw_name"])
+                client_ref = (r.get("raw_case_ref") or "").strip() or None
+                doc = find_latest_case_document_for_client(
+                    db,
+                    client_name=clean_name or r["raw_name"],
+                    client_reference=client_ref,
+                )
                 if doc:
                     doc_fn = doc.filename
                     doc_ts = doc.created_at.isoformat() if doc.created_at else None
@@ -600,6 +672,14 @@ def create_messaging_job(
     if not records:
         raise HTTPException(status_code=400, detail="Spreadsheet contains no data rows.")
 
+    if channel == "email":
+        _apply_duplicate_email_document_rule(
+            db,
+            records,
+            fallback_salutation=payload.fallback_salutation or "",
+            fallback_name=payload.fallback_name or "Valued Client",
+        )
+
     # 4. Filter & Validate Selected Recipients (Enforced on Backend)
     records_by_idx = {r["row_index"]: r for r in records}
 
@@ -690,7 +770,8 @@ def create_messaging_job(
         doc_link = None
         if channel == "email":
             client_id = personalized["name"] or r["raw_name"]
-            doc = find_latest_case_document_for_client(db, client_name=client_id)
+            client_ref = (r.get("raw_case_ref") or "").strip() or None
+            doc = find_latest_case_document_for_client(db, client_name=client_id, client_reference=client_ref)
             if doc:
                 doc_id = doc.id
                 doc_fn = doc.filename
