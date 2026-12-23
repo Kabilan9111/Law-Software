@@ -81,12 +81,7 @@ def execute_messaging_job_sync(job_id: str):
         batch_size = max(1, settings.MESSAGING_BATCH_SIZE)
         batch_delay = settings.MESSAGING_BATCH_DELAY_SECONDS
 
-        email_counts: dict = {}
-        if channel == "email":
-            for rec_item in recipients:
-                if rec_item.is_valid_for_channel and rec_item.normalized_email:
-                    em = rec_item.normalized_email.strip().lower()
-                    email_counts[em] = email_counts.get(em, 0) + 1
+        seen_emails_in_job: set = set()
         seen_email_docs: dict = {}
 
         processed_count = 0
@@ -189,16 +184,22 @@ def execute_messaging_job_sync(job_id: str):
                     if not doc:
                         doc = find_latest_case_document_for_client(db, client_name=client_identifier)
 
-                    # Server-side guard for duplicate email addresses in the same campaign
-                    if email_counts.get(to_email, 0) > 1:
+                    norm_to_email = to_email.strip().lower()
+                    is_dup_occurrence = norm_to_email in seen_emails_in_job
+                    if norm_to_email:
+                        seen_emails_in_job.add(norm_to_email)
+
+                    if doc and norm_to_email and (norm_to_email, doc.id) not in seen_email_docs:
+                        seen_email_docs[(norm_to_email, doc.id)] = recipient.row_index
+
+                    # Server-side guard applies ONLY to duplicate rows (2nd, 3rd... occurrence)
+                    if is_dup_occurrence:
                         dup_skip_reason = None
                         if not doc:
-                            dup_skip_reason = "Duplicate email – no separate case document found"
-                        elif (to_email, doc.id) in seen_email_docs:
-                            first_row = seen_email_docs[(to_email, doc.id)]
-                            dup_skip_reason = f"Duplicate email – same case document as row {first_row}"
-                        else:
-                            seen_email_docs[(to_email, doc.id)] = recipient.row_index
+                            dup_skip_reason = "no case document found"
+                        elif seen_email_docs.get((norm_to_email, doc.id)) != recipient.row_index:
+                            first_row = seen_email_docs[(norm_to_email, doc.id)]
+                            dup_skip_reason = f"separate notice document not found – only the row {first_row} document exists"
 
                         if dup_skip_reason:
                             recipient.status = "skipped"

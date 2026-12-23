@@ -289,7 +289,7 @@ def extract_and_validate_all_rows(
         if norm_email:
             if norm_email in seen_emails:
                 is_dup_email = True
-                email_err = f"Duplicate email (also on row {seen_emails[norm_email]}) – allowed only with a separate case document"
+                email_err = f"Duplicate – also on row {seen_emails[norm_email]}"
             else:
                 seen_emails[norm_email] = row_idx
 

@@ -2473,9 +2473,8 @@ function renderClientListSection() {
     let statusBadge = '';
     if (isEligible) {
       if (channel === 'email' && r.is_duplicate_email) {
-        const rowMatch = (skipReason || '').match(/row\s+(\d+)/i);
-        const dupLabel = rowMatch ? `Duplicate email – separate case (row ${rowMatch[1]})` : 'Duplicate email – separate case';
-        statusBadge = `<span class="badge badge-warning" title="${escapeHtml(skipReason || dupLabel)}">${escapeHtml(dupLabel)}</span>`;
+        const dupLabel = skipReason || 'Duplicate email';
+        statusBadge = `<span class="badge badge-warning" title="${escapeHtml(dupLabel)}">${escapeHtml(dupLabel)}</span>`;
       } else {
         statusBadge = '<span class="badge badge-confident">Eligible</span>';
       }
@@ -3315,17 +3314,44 @@ async function runPreflightDocumentCheck() {
   badge.textContent = 'Scanning Vault...';
 
   try {
+    const nameCol = document.getElementById('mapNameCol')?.value || '';
+    const salutationCol = document.getElementById('mapSalutationCol')?.value || null;
+    const emailCol = document.getElementById('mapEmailCol')?.value || null;
+    const phoneCol = document.getElementById('mapPhoneCol')?.value || null;
+    const fallbackSal = document.getElementById('fallbackSalutation')?.value || '';
+    const fallbackName = document.getElementById('fallbackName')?.value || 'Valued Client';
+
+    const requestBody = (msgState.fileId && nameCol)
+      ? {
+          channel: 'email',
+          file_id: msgState.fileId,
+          mapping: {
+            name_col: nameCol,
+            salutation_col: salutationCol,
+            email_col: emailCol,
+            phone_col: phoneCol,
+            case_ref_col: msgState.caseRefCol || null
+          },
+          selected_row_indices: selectedList.map(r => r.row_index),
+          fallback_salutation: fallbackSal,
+          fallback_name: fallbackName
+        }
+      : {
+          channel: 'email',
+          recipients: selectedList.map(r => ({
+            row_index: r.row_index,
+            name: r.name,
+            email: r.email,
+            salutation: r.salutation
+          })),
+          fallback_salutation: fallbackSal,
+          fallback_name: fallbackName
+        };
+
     const res = await fetch('/api/messaging/preflight-documents', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        channel: 'email',
-        recipients: selectedList.map(r => ({
-          name: r.name,
-          email: r.email,
-          salutation: r.salutation
-        }))
-      })
+      body: JSON.stringify(requestBody)
     });
 
     if (!res.ok) throw new Error('Failed to verify documents');
@@ -3334,6 +3360,7 @@ async function runPreflightDocumentCheck() {
     const readyCount = (data.available_count !== undefined) ? data.available_count : (data.with_document_count || 0);
     const missingCount = (data.missing_count !== undefined) ? data.missing_count : (data.missing_document_count || 0);
     const totalCount = data.total_recipients || data.total_selected || selectedList.length;
+    const missingItems = (data.items || data.results || []).filter(item => item.is_missing);
 
     if (missingCount === 0) {
       badge.className = 'badge badge-delivered';
@@ -3345,7 +3372,10 @@ async function runPreflightDocumentCheck() {
       badge.className = 'badge badge-warning';
       badge.textContent = `${readyCount}/${totalCount} Case PDFs Found (${missingCount} Missing)`;
       if (warningText) {
-        warningText.innerHTML = `<span style="color:#B45309; font-weight:600;">⚠ ${missingCount} recipient(s) currently do not have a matching case document in Document Vault. If Case PDF delivery is required, dispatch for recipients without documents will be safely prevented.</span>`;
+        const missingListHtml = missingItems.length
+          ? `<div style="margin-top:6px; font-weight:600; color:#B45309;">Documents missing for:</div><ul style="margin:4px 0 0 18px; padding:0; color:#92400E;">${missingItems.map(item => `<li>${escapeHtml(item.name || 'Unnamed')} (row ${item.row_index}) – ${escapeHtml(item.status_note || 'no case document found')}</li>`).join('')}</ul>`
+          : '';
+        warningText.innerHTML = `<span style="color:#B45309; font-weight:600;">⚠ ${missingCount} recipient(s) currently do not have a matching case document in Document Vault. If Case PDF delivery is required, dispatch for recipients without documents will be safely prevented.</span>${missingListHtml}`;
       }
     }
   } catch (err) {

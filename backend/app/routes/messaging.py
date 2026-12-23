@@ -163,58 +163,6 @@ async def upload_spreadsheet(
         )
 
 
-def _apply_duplicate_email_document_rule(
-    db: Session,
-    records: List[dict],
-    fallback_salutation: str = "",
-    fallback_name: str = "Valued Client"
-) -> None:
-    """
-    For rows sharing a normalized email address, allow each row only if a separate
-    case document is found for it (not already used by another row with the same email).
-    Rows with unique emails do not trigger any document lookup here.
-    """
-    email_counts: dict = {}
-    for r in records:
-        ne = r.get("normalized_email")
-        if r.get("is_valid_email") and ne:
-            email_counts[ne] = email_counts.get(ne, 0) + 1
-
-    if not any(cnt > 1 for cnt in email_counts.values()):
-        return
-
-    seen_email_docs: dict = {}
-    for r in records:
-        ne = r.get("normalized_email")
-        if not r.get("is_valid_email") or not ne or email_counts.get(ne, 0) <= 1:
-            continue
-
-        _, clean_name = extract_salutation_and_clean_name(
-            r.get("raw_name") or "",
-            r.get("raw_salutation") or "",
-            fallback_salutation,
-            fallback_name,
-        )
-        client_ref = (r.get("raw_case_ref") or "").strip() or None
-        doc = find_latest_case_document_for_client(
-            db,
-            client_name=clean_name or r.get("raw_name") or "",
-            client_reference=client_ref,
-        )
-        if not doc:
-            r["is_valid_email"] = False
-            r["email_skip_reason"] = "Duplicate email – no separate case document found"
-            continue
-
-        doc_key = (ne, doc.id)
-        if doc_key in seen_email_docs:
-            first_row = seen_email_docs[doc_key]
-            r["is_valid_email"] = False
-            r["email_skip_reason"] = f"Duplicate email – same case document as row {first_row}"
-        else:
-            seen_email_docs[doc_key] = r["row_index"]
-
-
 # --- 2. Column Mapping & Data Validation ---
 
 @router.post("/validate", response_model=ValidationSummaryResponse)
@@ -238,12 +186,6 @@ def validate_spreadsheet(
             file_path=file_path,
             mapping=mapping_dict,
             default_country_code=settings.DEFAULT_COUNTRY_CODE
-        )
-        _apply_duplicate_email_document_rule(
-            db,
-            records,
-            fallback_salutation=payload.default_salutation or "",
-            fallback_name=payload.default_name or "Valued Client",
         )
 
         valid_email_count = sum(1 for r in records if r["is_valid_email"])
@@ -483,7 +425,13 @@ def preflight_documents_check(
     missing_doc_count = 0
 
     if payload.recipients is not None:
-        for idx, r in enumerate(payload.recipients):
+        seen_email_docs: dict = {}
+        indexed_items = sorted(
+            enumerate(payload.recipients),
+            key=lambda pair: pair[1].row_index if pair[1].row_index is not None else pair[0],
+        )
+        for idx, r in indexed_items:
+            row_num = r.row_index if r.row_index is not None else idx
             clean_sal, clean_name = extract_salutation_and_clean_name(
                 r.name or "", r.salutation or "",
                 payload.fallback_salutation or "",
@@ -495,23 +443,34 @@ def preflight_documents_check(
             att_avail = False
             link_avail = False
             is_missing = False
+            status_note = "N/A for WhatsApp"
 
             if channel == "email":
                 doc = find_latest_case_document_for_client(db, client_name=clean_name or r.name or "")
-                if doc:
+                norm_em = (r.email or "").strip().lower()
+                if doc and norm_em and (norm_em, doc.id) in seen_email_docs:
+                    first_row = seen_email_docs[(norm_em, doc.id)]
+                    is_missing = True
+                    missing_doc_count += 1
+                    status_note = f"separate notice document not found – only the row {first_row} document exists"
+                elif doc:
+                    if norm_em:
+                        seen_email_docs[(norm_em, doc.id)] = row_num
                     doc_fn = doc.filename
                     doc_ts = doc.created_at.isoformat() if doc.created_at else None
                     att_avail = True
                     link_avail = True
                     with_doc_count += 1
+                    status_note = f"Verified: {doc_fn}"
                 else:
                     is_missing = True
                     missing_doc_count += 1
+                    status_note = "no case document found"
             else:
                 with_doc_count += 1
 
             results.append({
-                "row_index": r.row_index if r.row_index is not None else idx,
+                "row_index": row_num,
                 "name": clean_name or r.name or "Valued Client",
                 "destination": r.email if channel == "email" else r.phone,
                 "document_filename": doc_fn,
@@ -519,7 +478,7 @@ def preflight_documents_check(
                 "attachment_available": att_avail,
                 "link_available": link_avail,
                 "is_missing": is_missing,
-                "status_note": (f"Verified: {doc_fn}" if not is_missing else "Missing: No associated case PDF in vault") if channel == "email" else "N/A for WhatsApp"
+                "status_note": status_note,
             })
     elif payload.file_id:
         matching_files = list(settings.MESSAGING_UPLOADS_DIR.glob(f"{payload.file_id}.*"))
@@ -532,24 +491,18 @@ def preflight_documents_check(
             mapping=payload.mapping.model_dump() if payload.mapping else {},
             default_country_code=settings.DEFAULT_COUNTRY_CODE
         )
-        if channel == "email":
-            _apply_duplicate_email_document_rule(
-                db,
-                records,
-                fallback_salutation=payload.fallback_salutation or "",
-                fallback_name=payload.fallback_name or "Valued Client",
-            )
 
         records_by_idx = {r["row_index"]: r for r in records}
         target_records = []
 
-        if payload.selected_row_indices:
-            for idx in payload.selected_row_indices:
+        if payload.selected_row_indices is not None:
+            for idx in sorted(payload.selected_row_indices):
                 if idx in records_by_idx:
                     target_records.append(records_by_idx[idx])
         else:
             target_records = [r for r in records if (r["is_valid_email"] if channel == "email" else r["is_valid_phone"])]
 
+        seen_email_docs = {}
         for r in target_records:
             clean_sal, clean_name = extract_salutation_and_clean_name(
                 r["raw_name"], r["raw_salutation"],
@@ -562,6 +515,7 @@ def preflight_documents_check(
             att_avail = False
             link_avail = False
             is_missing = False
+            status_note = "N/A for WhatsApp"
 
             if channel == "email":
                 client_ref = (r.get("raw_case_ref") or "").strip() or None
@@ -570,15 +524,25 @@ def preflight_documents_check(
                     client_name=clean_name or r["raw_name"],
                     client_reference=client_ref,
                 )
-                if doc:
+                norm_em = (r.get("normalized_email") or "").strip().lower()
+                if doc and norm_em and (norm_em, doc.id) in seen_email_docs:
+                    first_row = seen_email_docs[(norm_em, doc.id)]
+                    is_missing = True
+                    missing_doc_count += 1
+                    status_note = f"separate notice document not found – only the row {first_row} document exists"
+                elif doc:
+                    if norm_em:
+                        seen_email_docs[(norm_em, doc.id)] = r["row_index"]
                     doc_fn = doc.filename
                     doc_ts = doc.created_at.isoformat() if doc.created_at else None
                     att_avail = True
                     link_avail = True
                     with_doc_count += 1
+                    status_note = f"Verified: {doc_fn}"
                 else:
                     is_missing = True
                     missing_doc_count += 1
+                    status_note = "no case document found"
             else:
                 # WhatsApp does not attach PDF
                 with_doc_count += 1
@@ -592,7 +556,7 @@ def preflight_documents_check(
                 "attachment_available": att_avail,
                 "link_available": link_avail,
                 "is_missing": is_missing,
-                "status_note": (f"Verified: {doc_fn}" if not is_missing else "Missing: No associated case PDF in vault") if channel == "email" else "N/A for WhatsApp"
+                "status_note": status_note,
             })
 
     return {
@@ -671,14 +635,6 @@ def create_messaging_job(
 
     if not records:
         raise HTTPException(status_code=400, detail="Spreadsheet contains no data rows.")
-
-    if channel == "email":
-        _apply_duplicate_email_document_rule(
-            db,
-            records,
-            fallback_salutation=payload.fallback_salutation or "",
-            fallback_name=payload.fallback_name or "Valued Client",
-        )
 
     # 4. Filter & Validate Selected Recipients (Enforced on Backend)
     records_by_idx = {r["row_index"]: r for r in records}

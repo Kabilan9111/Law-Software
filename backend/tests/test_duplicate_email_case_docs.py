@@ -11,11 +11,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.config import settings
 from app.database import SessionLocal, init_db
 from app.main import app
 from app.models import Document, MessagingJob, MessagingRecipient
-from app.messaging.spreadsheet import auto_guess_column_mapping, extract_and_validate_all_rows
 from app.messaging.worker import execute_messaging_job_sync
 
 
@@ -65,8 +63,8 @@ def _upload_csv(client: TestClient, csv_text: str):
     return res.json()
 
 
-def test_duplicate_email_different_names_different_docs_both_eligible(client, db_session, tmp_path):
-    """(a) Same email, different names, different docs -> both eligible."""
+def test_a_same_email_different_docs_both_selectable_and_sent(client, db_session, tmp_path):
+    """(a) Same email, different docs -> both selectable/pre-ticked, second has amber badge text, both sent."""
     tag = uuid.uuid4().hex[:6]
     name1 = f"DupAlpha {tag}"
     name2 = f"DupBeta {tag}"
@@ -80,48 +78,59 @@ def test_duplicate_email_different_names_different_docs_both_eligible(client, db
         json={"file_id": up["file_id"], "mapping": up["suggested_mapping"]},
     )
     assert val.status_code == 200
-    data = val.json()
-    assert data["valid_email_count"] == 2
-    assert data["duplicate_email_count"] == 1
-    recs = data["all_records"]
+    recs = val.json()["all_records"]
     assert recs[0]["is_valid_email"] is True
+    assert recs[0]["is_duplicate_email"] is False
     assert recs[1]["is_valid_email"] is True
     assert recs[1]["is_duplicate_email"] is True
-    assert "also on row 1" in (recs[1]["email_skip_reason"] or "")
+    assert recs[1]["email_skip_reason"] == "Duplicate – also on row 1"
 
-
-def test_duplicate_email_same_name_different_case_refs_both_eligible(client, db_session, tmp_path):
-    """(b) Same email, same name, different case numbers, different docs -> both eligible."""
-    tag = uuid.uuid4().hex[:6]
-    shared_name = f"SameClient {tag}"
-    case1 = f"CASE-{tag}-101"
-    case2 = f"CASE-{tag}-202"
-    _make_doc(db_session, tmp_path, case1, f"{case1}.pdf")
-    _make_doc(db_session, tmp_path, case2, f"{case2}.pdf")
-
-    csv_text = (
-        f"Name,Email,Case No\n"
-        f"{shared_name},same.{tag}@example.com,{case1}\n"
-        f"{shared_name},same.{tag}@example.com,{case2}\n"
+    pre = client.post(
+        "/api/messaging/preflight-documents",
+        json={
+            "channel": "email",
+            "file_id": up["file_id"],
+            "mapping": up["suggested_mapping"],
+            "selected_row_indices": [1, 2],
+        },
     )
-    up = _upload_csv(client, csv_text)
-    assert up["suggested_mapping"]["case_ref_col"] == "Case No"
+    assert pre.status_code == 200
+    pre_data = pre.json()
+    assert pre_data["available_count"] == 2
+    assert pre_data["missing_count"] == 0
 
-    val = client.post(
-        "/api/messaging/validate",
-        json={"file_id": up["file_id"], "mapping": up["suggested_mapping"]},
-    )
-    assert val.status_code == 200
-    data = val.json()
-    assert data["valid_email_count"] == 2
-    recs = data["all_records"]
-    assert recs[0]["is_valid_email"] is True
-    assert recs[1]["is_valid_email"] is True
-    assert recs[1]["is_duplicate_email"] is True
+    with patch("app.routes.messaging.spawn_messaging_worker"), patch(
+        "app.messaging.brevo_provider.BrevoEmailProvider.is_configured", return_value=True
+    ):
+        job_res = client.post(
+            "/api/messaging/jobs",
+            json={
+                "title": f"DupSend {tag}",
+                "channel": "email",
+                "file_id": up["file_id"],
+                "mapping": up["suggested_mapping"],
+                "subject": "Notice",
+                "body": "Hello {{name}}",
+                "selected_row_indices": [1, 2],
+                "require_case_pdf": True,
+            },
+        )
+        assert job_res.status_code == 201
+        job_id = job_res.json()["id"]
+
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+        inst = MockBrevo.return_value
+        inst.is_configured.return_value = True
+        inst.send_email.return_value = {"success": True, "message_id": f"<m-{tag}@brevo.com>", "status": "sent"}
+        execute_messaging_job_sync(job_id)
+        assert inst.send_email.call_count == 2
+
+    sent_recs = db_session.query(MessagingRecipient).filter(MessagingRecipient.job_id == job_id).order_by(MessagingRecipient.row_index).all()
+    assert [r.status for r in sent_recs] == ["sent", "sent"]
 
 
-def test_duplicate_email_second_row_no_doc_ineligible(client, db_session, tmp_path):
-    """(c) Same email, second row has no doc -> second ineligible."""
+def test_b_same_email_second_row_no_doc_preflight_lists_and_worker_skips(client, db_session, tmp_path):
+    """(b) Same email, second row has no doc -> both selectable, pre-flight lists second row, second skipped on dispatch."""
     tag = uuid.uuid4().hex[:6]
     name1 = f"HasDoc {tag}"
     name2 = f"NoDoc {tag}"
@@ -134,21 +143,174 @@ def test_duplicate_email_second_row_no_doc_ineligible(client, db_session, tmp_pa
         json={"file_id": up["file_id"], "mapping": up["suggested_mapping"]},
     )
     assert val.status_code == 200
-    data = val.json()
-    assert data["valid_email_count"] == 1
-    recs = data["all_records"]
+    recs = val.json()["all_records"]
     assert recs[0]["is_valid_email"] is True
-    assert recs[1]["is_valid_email"] is False
-    assert recs[1]["email_skip_reason"] == "Duplicate email – no separate case document found"
+    assert recs[1]["is_valid_email"] is True
+
+    pre = client.post(
+        "/api/messaging/preflight-documents",
+        json={
+            "channel": "email",
+            "file_id": up["file_id"],
+            "mapping": up["suggested_mapping"],
+            "selected_row_indices": [1, 2],
+        },
+    )
+    assert pre.status_code == 200
+    pre_data = pre.json()
+    assert pre_data["available_count"] == 1
+    assert pre_data["missing_count"] == 1
+    assert pre_data["items"][1]["is_missing"] is True
+    assert pre_data["items"][1]["row_index"] == 2
+
+    with patch("app.routes.messaging.spawn_messaging_worker"), patch(
+        "app.messaging.brevo_provider.BrevoEmailProvider.is_configured", return_value=True
+    ):
+        job_res = client.post(
+            "/api/messaging/jobs",
+            json={
+                "title": f"DupNoDoc {tag}",
+                "channel": "email",
+                "file_id": up["file_id"],
+                "mapping": up["suggested_mapping"],
+                "subject": "Notice",
+                "body": "Hello {{name}}",
+                "selected_row_indices": [1, 2],
+                "require_case_pdf": True,
+            },
+        )
+        assert job_res.status_code == 201
+        job_id = job_res.json()["id"]
+
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+        inst = MockBrevo.return_value
+        inst.is_configured.return_value = True
+        inst.send_email.return_value = {"success": True, "message_id": f"<m2-{tag}@brevo.com>", "status": "sent"}
+        execute_messaging_job_sync(job_id)
+        assert inst.send_email.call_count == 1
+
+    sent_recs = db_session.query(MessagingRecipient).filter(MessagingRecipient.job_id == job_id).order_by(MessagingRecipient.row_index).all()
+    assert sent_recs[0].status == "sent"
+    assert sent_recs[1].status == "skipped"
 
 
-def test_duplicate_email_same_doc_second_ineligible_and_worker_skips(client, db_session, tmp_path):
-    """(d) Same email, both rows get the same doc -> second ineligible in validate and skipped by worker guard."""
+def test_c_same_email_same_doc_preflight_lists_second_and_worker_skips(client, db_session, tmp_path):
+    """(c) Same email, both rows resolve to the same doc -> pre-flight lists second row, second skipped."""
     tag = uuid.uuid4().hex[:6]
     shared_name = f"SameDocClient {tag}"
-    doc = _make_doc(db_session, tmp_path, shared_name, f"{shared_name}.pdf")
+    _make_doc(db_session, tmp_path, shared_name, f"{shared_name}.pdf")
 
     csv_text = f"Name,Email\n{shared_name},samedoc.{tag}@example.com\n{shared_name},samedoc.{tag}@example.com\n"
+    up = _upload_csv(client, csv_text)
+
+    pre = client.post(
+        "/api/messaging/preflight-documents",
+        json={
+            "channel": "email",
+            "file_id": up["file_id"],
+            "mapping": up["suggested_mapping"],
+            "selected_row_indices": [1, 2],
+        },
+    )
+    assert pre.status_code == 200
+    pre_data = pre.json()
+    assert pre_data["available_count"] == 1
+    assert pre_data["missing_count"] == 1
+    assert pre_data["items"][1]["is_missing"] is True
+    assert "only the row 1 document exists" in pre_data["items"][1]["status_note"]
+
+    with patch("app.routes.messaging.spawn_messaging_worker"), patch(
+        "app.messaging.brevo_provider.BrevoEmailProvider.is_configured", return_value=True
+    ):
+        job_res = client.post(
+            "/api/messaging/jobs",
+            json={
+                "title": f"DupSameDoc {tag}",
+                "channel": "email",
+                "file_id": up["file_id"],
+                "mapping": up["suggested_mapping"],
+                "subject": "Notice",
+                "body": "Hello {{name}}",
+                "selected_row_indices": [1, 2],
+                "require_case_pdf": True,
+            },
+        )
+        assert job_res.status_code == 201
+        job_id = job_res.json()["id"]
+
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+        inst = MockBrevo.return_value
+        inst.is_configured.return_value = True
+        inst.send_email.return_value = {"success": True, "message_id": f"<m3-{tag}@brevo.com>", "status": "sent"}
+        execute_messaging_job_sync(job_id)
+        assert inst.send_email.call_count == 1
+
+    sent_recs = db_session.query(MessagingRecipient).filter(MessagingRecipient.job_id == job_id).order_by(MessagingRecipient.row_index).all()
+    assert sent_recs[0].status == "sent"
+    assert sent_recs[1].status == "skipped"
+    assert "only the row 1 document exists" in (sent_recs[1].skip_reason or "")
+
+
+def test_d_unticked_duplicate_not_checked_not_listed_not_sent(client, db_session, tmp_path):
+    """(d) Unticked duplicate -> not checked in pre-flight, not listed, not sent."""
+    tag = uuid.uuid4().hex[:6]
+    name1 = f"FirstOnly {tag}"
+    name2 = f"UntickedDup {tag}"
+    _make_doc(db_session, tmp_path, name1, f"{name1}.pdf")
+
+    csv_text = f"Name,Email\n{name1},untick.{tag}@example.com\n{name2},untick.{tag}@example.com\n"
+    up = _upload_csv(client, csv_text)
+
+    pre = client.post(
+        "/api/messaging/preflight-documents",
+        json={
+            "channel": "email",
+            "file_id": up["file_id"],
+            "mapping": up["suggested_mapping"],
+            "selected_row_indices": [1],
+        },
+    )
+    assert pre.status_code == 200
+    pre_data = pre.json()
+    assert pre_data["total_selected"] == 1
+    assert pre_data["available_count"] == 1
+    assert pre_data["missing_count"] == 0
+
+    with patch("app.routes.messaging.spawn_messaging_worker"), patch(
+        "app.messaging.brevo_provider.BrevoEmailProvider.is_configured", return_value=True
+    ):
+        job_res = client.post(
+            "/api/messaging/jobs",
+            json={
+                "title": f"UntickedDup {tag}",
+                "channel": "email",
+                "file_id": up["file_id"],
+                "mapping": up["suggested_mapping"],
+                "subject": "Notice",
+                "body": "Hello {{name}}",
+                "selected_row_indices": [1],
+                "require_case_pdf": True,
+            },
+        )
+        assert job_res.status_code == 201
+        job_id = job_res.json()["id"]
+
+    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
+        inst = MockBrevo.return_value
+        inst.is_configured.return_value = True
+        inst.send_email.return_value = {"success": True, "message_id": f"<m4-{tag}@brevo.com>", "status": "sent"}
+        execute_messaging_job_sync(job_id)
+        assert inst.send_email.call_count == 1
+
+    sent_recs = db_session.query(MessagingRecipient).filter(MessagingRecipient.job_id == job_id).all()
+    assert len(sent_recs) == 1
+    assert sent_recs[0].row_index == 1
+
+
+def test_e_unique_emails_unchanged(client):
+    """(e) Unique emails remain eligible with no duplicate flags."""
+    tag = uuid.uuid4().hex[:6]
+    csv_text = f"Name,Email\nUnique One,u1.{tag}@example.com\nUnique Two,u2.{tag}@example.com\n"
     up = _upload_csv(client, csv_text)
     val = client.post(
         "/api/messaging/validate",
@@ -156,79 +318,28 @@ def test_duplicate_email_same_doc_second_ineligible_and_worker_skips(client, db_
     )
     assert val.status_code == 200
     data = val.json()
-    assert data["valid_email_count"] == 1
-    recs = data["all_records"]
-    assert recs[0]["is_valid_email"] is True
-    assert recs[1]["is_valid_email"] is False
-    assert recs[1]["email_skip_reason"] == "Duplicate email – same case document as row 1"
-
-    # Also verify worker server-side guard skips second row with same doc.id
-    job = MessagingJob(
-        id=str(uuid.uuid4()),
-        title="Worker Dup Guard",
-        channel="email",
-        status="queued",
-        total_recipients=2,
-        valid_recipients=2,
-        template_subject="Notice",
-        template_body="Body",
-    )
-    db_session.add(job)
-    r1 = MessagingRecipient(
-        id=str(uuid.uuid4()),
-        job_id=job.id,
-        row_index=1,
-        raw_name=shared_name,
-        normalized_name=shared_name,
-        normalized_email=f"samedoc.{tag}@example.com",
-        personalized_subject="Notice",
-        personalized_body="Body",
-        status="pending",
-        is_valid_for_channel=True,
-        document_id=doc.id,
-    )
-    r2 = MessagingRecipient(
-        id=str(uuid.uuid4()),
-        job_id=job.id,
-        row_index=2,
-        raw_name=shared_name,
-        normalized_name=shared_name,
-        normalized_email=f"samedoc.{tag}@example.com",
-        personalized_subject="Notice",
-        personalized_body="Body",
-        status="pending",
-        is_valid_for_channel=True,
-        document_id=doc.id,
-    )
-    db_session.add_all([r1, r2])
-    db_session.commit()
-
-    with patch("app.messaging.worker.BrevoEmailProvider") as MockBrevo:
-        inst = MockBrevo.return_value
-        inst.is_configured.return_value = True
-        inst.send_email.return_value = {"success": True, "message_id": f"<m-{tag}@brevo.com>", "status": "sent"}
-        execute_messaging_job_sync(job.id)
-        assert inst.send_email.call_count == 1
-
-    db_session.refresh(r1)
-    db_session.refresh(r2)
-    assert r1.status == "sent"
-    assert r2.status == "skipped"
-    assert r2.skip_reason == "Duplicate email – same case document as row 1"
-
-
-def test_unique_emails_unchanged_no_extra_doc_lookup(client):
-    """(e) Unique emails unchanged and trigger zero document lookups during validation."""
-    tag = uuid.uuid4().hex[:6]
-    csv_text = f"Name,Email\nUnique One,u1.{tag}@example.com\nUnique Two,u2.{tag}@example.com\n"
-    up = _upload_csv(client, csv_text)
-    with patch("app.routes.messaging.find_latest_case_document_for_client") as mock_lookup:
-        val = client.post(
-            "/api/messaging/validate",
-            json={"file_id": up["file_id"], "mapping": up["suggested_mapping"]},
-        )
-        assert val.status_code == 200
-        mock_lookup.assert_not_called()
-    data = val.json()
     assert data["valid_email_count"] == 2
     assert data["duplicate_email_count"] == 0
+    assert all(r["is_valid_email"] is True and r["is_duplicate_email"] is False for r in data["all_records"])
+
+
+def test_f_first_occurrence_never_flagged_duplicate(client):
+    """(f) First occurrence of a repeated email is never flagged is_duplicate_email=True."""
+    tag = uuid.uuid4().hex[:6]
+    csv_text = (
+        f"Name,Email\n"
+        f"Row One,rep.{tag}@example.com\n"
+        f"Row Two,rep.{tag}@example.com\n"
+        f"Row Three,rep.{tag}@example.com\n"
+    )
+    up = _upload_csv(client, csv_text)
+    val = client.post(
+        "/api/messaging/validate",
+        json={"file_id": up["file_id"], "mapping": up["suggested_mapping"]},
+    )
+    assert val.status_code == 200
+    recs = val.json()["all_records"]
+    assert recs[0]["is_duplicate_email"] is False
+    assert recs[0]["email_skip_reason"] is None
+    assert recs[1]["is_duplicate_email"] is True
+    assert recs[2]["is_duplicate_email"] is True

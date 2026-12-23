@@ -201,7 +201,7 @@ def test_excel_xlsx_parsing(tmp_path):
     assert len(records) == 2
     assert records[0]["is_valid_email"] is True
     assert records[1]["is_duplicate_email"] is True # Duplicate flagged
-    assert records[1]["is_valid_email"] is False
+    assert records[1]["is_valid_email"] is True # Duplicate email remains selectable
 
 
 # ==============================================================================
