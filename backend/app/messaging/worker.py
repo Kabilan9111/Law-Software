@@ -15,7 +15,7 @@ from app.messaging.suppression import is_email_suppressed, add_email_suppression
 from app.messaging.email_builder import build_legal_transactional_email
 from app.messaging.dynamodb_tracking import dynamodb_tracking
 from app.messaging.case_delivery import (
-    find_latest_case_document_for_client,
+    allocate_case_documents_for_batch,
     validate_and_prepare_case_attachment,
     get_or_create_secure_document_link,
     inject_case_document_link
@@ -83,6 +83,20 @@ def execute_messaging_job_sync(job_id: str):
 
         seen_emails_in_job: set = set()
         seen_email_docs: dict = {}
+        pre_allocated_docs: dict = {}
+        if channel == "email":
+            pre_used = {r.document_id for r in recipients if r.document_id}
+            unlinked_rows = [
+                {
+                    "row_index": r.row_index,
+                    "client_name": r.normalized_name or r.raw_name or "",
+                    "client_reference": None,
+                }
+                for r in recipients
+                if r.is_valid_for_channel and not r.document_id
+            ]
+            if unlinked_rows:
+                pre_allocated_docs = allocate_case_documents_for_batch(db, unlinked_rows, pre_used_doc_ids=pre_used)
 
         processed_count = 0
         accepted_count = 0
@@ -182,7 +196,7 @@ def execute_messaging_job_sync(job_id: str):
                     if recipient.document_id:
                         doc = db.query(Document).filter(Document.id == recipient.document_id).first()
                     if not doc:
-                        doc = find_latest_case_document_for_client(db, client_name=client_identifier)
+                        doc = pre_allocated_docs.get(recipient.row_index, {}).get("doc")
 
                     norm_to_email = to_email.strip().lower()
                     is_dup_occurrence = norm_to_email in seen_emails_in_job

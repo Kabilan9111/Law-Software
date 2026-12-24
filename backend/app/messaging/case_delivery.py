@@ -74,7 +74,7 @@ def extract_client_name_from_pages(texts: List[str]) -> Optional[str]:
 
 def _get_split_document_texts(doc: Document) -> List[str]:
     """Reads and caches a split Document's page texts in a bounded LRU cache (max 300 docs)."""
-    key = (str(doc.id), str(doc.storage_key or ""))
+    key = (doc.id, doc.storage_key or "")
     if key in _DOC_TEXT_CACHE:
         _DOC_TEXT_CACHE.move_to_end(key)
         return _DOC_TEXT_CACHE[key]
@@ -487,6 +487,198 @@ def find_latest_case_document_for_client(
 
     # Return newest valid document
     return candidate_documents[0]
+
+
+def find_all_case_documents_for_client(
+    db: Session,
+    client_name: Optional[str] = None,
+    client_reference: Optional[str] = None
+) -> List[Document]:
+    """
+    Returns ALL split Documents matching the recipient's name (stored client name or
+    the split document's own cached page text), never the original combined PDF,
+    sorted in case/page order.
+    """
+    if not (client_name and client_name.strip()) and not (client_reference and client_reference.strip()):
+        return []
+
+    clean_name = client_name.strip() if client_name else ""
+    name_regex = build_client_name_regex(clean_name) if clean_name else None
+
+    candidate_keys = set()
+    if clean_name:
+        candidate_keys.add(clean_name.lower())
+        for prefix in ["mr.", "mrs.", "ms.", "dr.", "adv.", "prof.", "mr", "mrs", "ms", "dr", "adv", "prof"]:
+            if clean_name.lower().startswith(prefix + " "):
+                candidate_keys.add(clean_name.lower()[len(prefix) + 1:].strip())
+
+    if client_reference and client_reference.strip():
+        candidate_keys.add(client_reference.strip().lower())
+
+    split_filter = (Document.document_type == None) | (Document.document_type != "original")
+
+    def _matches_recipient_safety(doc_obj: Document) -> bool:
+        if not name_regex:
+            return True
+        if name_regex.search(doc_obj.case_reference or "") or name_regex.search(doc_obj.filename or ""):
+            return True
+        return any(name_regex.search(t) for t in _get_split_document_texts(doc_obj))
+
+    matched_by_id: Dict[str, Document] = {}
+
+    if candidate_keys:
+        direct_matches = db.query(Document).filter(
+            split_filter,
+            func.lower(func.trim(Document.case_reference)).in_(candidate_keys)
+        ).all()
+        for d in direct_matches:
+            if check_pdf_file_exists(d.storage_key) and _matches_recipient_safety(d):
+                matched_by_id[d.id] = d
+
+    if name_regex:
+        tokens = [t for t in re.findall(r'[A-Za-z0-9]+', clean_name) if len(t) >= 3]
+        if tokens:
+            from sqlalchemy import or_
+            token_filters = [
+                or_(Document.case_reference.ilike(f"%{tok}%"), Document.filename.ilike(f"%{tok}%"))
+                for tok in tokens
+            ]
+            vault_docs = db.query(Document).filter(
+                split_filter, Document.page_count <= 25, or_(*token_filters)
+            ).limit(100).all()
+            for vd in vault_docs:
+                if vd.id in matched_by_id:
+                    continue
+                if (name_regex.search(vd.case_reference) or name_regex.search(vd.filename)) and check_pdf_file_exists(vd.storage_key):
+                    matched_by_id[vd.id] = vd
+                elif any(name_regex.search(t) for t in _get_split_document_texts(vd)):
+                    matched_by_id[vd.id] = vd
+
+        if not matched_by_id:
+            recent_splits = (
+                db.query(Document)
+                .filter(split_filter, Document.page_count <= 25)
+                .order_by(Document.created_at.desc())
+                .limit(300)
+                .all()
+            )
+            for vd in recent_splits:
+                if vd.id not in matched_by_id and any(name_regex.search(t) for t in _get_split_document_texts(vd)):
+                    matched_by_id[vd.id] = vd
+
+    docs = list(matched_by_id.values())
+    job_latest: Dict[str, datetime] = {}
+    for d in docs:
+        jid = d.job_id or d.id
+        ts = to_comparable_utc(d.created_at)
+        if jid not in job_latest or ts > job_latest[jid]:
+            job_latest[jid] = ts
+
+    docs.sort(
+        key=lambda doc: (
+            -job_latest[doc.job_id or doc.id].timestamp(),
+            doc.sequence_number or 0,
+            doc.start_page or 0,
+            doc.id or ""
+        )
+    )
+    return docs
+
+
+def _doc_matches_row_ref(doc: Document, row_index: Optional[int], client_reference: Optional[str]) -> bool:
+    """
+    Exact reference matching on the notice's own reference text from page text (or stored case_reference).
+    Never uses splitter filename numbering (e.g. Case_76).
+    """
+    texts = _get_split_document_texts(doc)
+    ref_haystacks = list(texts)
+    if doc.case_reference:
+        ref_haystacks.append(doc.case_reference)
+
+    if client_reference and client_reference.strip():
+        ref_pat = re.compile(r'(?<![A-Za-z0-9])' + re.escape(client_reference.strip()) + r'(?![A-Za-z0-9])', re.IGNORECASE)
+        if any(ref_pat.search(h) for h in ref_haystacks):
+            return True
+
+    if row_index is not None:
+        row_pat = re.compile(rf'-0*{row_index}\b')
+        if any(row_pat.search(h) for h in ref_haystacks):
+            return True
+
+    return False
+
+
+def allocate_case_documents_for_batch(
+    db: Session,
+    rows: List[Dict[str, Any]],
+    pre_used_doc_ids: Optional[Set[str]] = None
+) -> Dict[int, Dict[str, Any]]:
+    """
+    Two-pass document allocation across the selected rows in a batch:
+      Pass 1: For every selected row, assign an unused candidate whose notice reference
+              matches that row number (r'-0*{row}\\b') or mapped client_reference.
+      Pass 2: For rows still without a document, assign remaining unused candidates
+              for that name in case/page order.
+    Returns mapping: row_index -> {"doc": Optional[Document], "reason": Optional[str]}.
+    """
+    used_doc_ids: Set[str] = set(pre_used_doc_ids or ())
+    doc_owner_row: Dict[str, int] = {}
+    candidates_by_row: Dict[int, List[Document]] = {}
+    assigned: Dict[int, Optional[Document]] = {}
+
+    for item in rows:
+        r_idx = int(item["row_index"])
+        cands = find_all_case_documents_for_client(
+            db,
+            client_name=item.get("client_name"),
+            client_reference=item.get("client_reference"),
+        )
+        candidates_by_row[r_idx] = cands
+        assigned[r_idx] = None
+
+    # Pass 1: exact reference match
+    for item in rows:
+        r_idx = int(item["row_index"])
+        c_ref = item.get("client_reference")
+        for doc in candidates_by_row[r_idx]:
+            if doc.id in used_doc_ids:
+                continue
+            if _doc_matches_row_ref(doc, r_idx, c_ref):
+                assigned[r_idx] = doc
+                used_doc_ids.add(doc.id)
+                doc_owner_row[doc.id] = r_idx
+                break
+
+    # Pass 2: remaining unused candidates in case/page order
+    for item in rows:
+        r_idx = int(item["row_index"])
+        if assigned[r_idx] is not None:
+            continue
+        for doc in candidates_by_row[r_idx]:
+            if doc.id in used_doc_ids:
+                continue
+            assigned[r_idx] = doc
+            used_doc_ids.add(doc.id)
+            doc_owner_row[doc.id] = r_idx
+            break
+
+    result: Dict[int, Dict[str, Any]] = {}
+    for item in rows:
+        r_idx = int(item["row_index"])
+        doc = assigned[r_idx]
+        if doc is not None:
+            result[r_idx] = {"doc": doc, "reason": None}
+        elif candidates_by_row[r_idx]:
+            owner_row = doc_owner_row.get(candidates_by_row[r_idx][0].id)
+            if owner_row is not None:
+                reason = f"separate notice document not found – only the row {owner_row} document exists"
+            else:
+                reason = "no case document found"
+            result[r_idx] = {"doc": None, "reason": reason}
+        else:
+            result[r_idx] = {"doc": None, "reason": "no case document found"}
+
+    return result
 
 
 def validate_and_prepare_case_attachment(

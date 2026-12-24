@@ -39,6 +39,7 @@ from app.messaging.personalization import (
 )
 from app.messaging.case_delivery import (
     find_latest_case_document_for_client,
+    allocate_case_documents_for_batch,
     get_or_create_secure_document_link,
     inject_case_document_link,
     validate_and_prepare_case_attachment
@@ -425,19 +426,30 @@ def preflight_documents_check(
     missing_doc_count = 0
 
     if payload.recipients is not None:
-        seen_email_docs: dict = {}
-        indexed_items = sorted(
-            enumerate(payload.recipients),
-            key=lambda pair: pair[1].row_index if pair[1].row_index is not None else pair[0],
-        )
-        for idx, r in indexed_items:
-            row_num = r.row_index if r.row_index is not None else idx
-            clean_sal, clean_name = extract_salutation_and_clean_name(
+        indexed_items = [
+            (r.row_index if r.row_index is not None else idx, r)
+            for idx, r in enumerate(payload.recipients)
+        ]
+        batch_rows = []
+        cleaned_by_row = {}
+        for row_num, r in indexed_items:
+            _, clean_name = extract_salutation_and_clean_name(
                 r.name or "", r.salutation or "",
                 payload.fallback_salutation or "",
                 payload.fallback_name or "Valued Client"
             )
+            cleaned_by_row[row_num] = clean_name or r.name or "Valued Client"
+            if channel == "email":
+                batch_rows.append({
+                    "row_index": row_num,
+                    "client_name": clean_name or r.name or "",
+                    "client_reference": None,
+                })
 
+        allocations = allocate_case_documents_for_batch(db, batch_rows) if channel == "email" else {}
+
+        for row_num, r in indexed_items:
+            clean_name = cleaned_by_row[row_num]
             doc_fn = None
             doc_ts = None
             att_avail = False
@@ -446,16 +458,9 @@ def preflight_documents_check(
             status_note = "N/A for WhatsApp"
 
             if channel == "email":
-                doc = find_latest_case_document_for_client(db, client_name=clean_name or r.name or "")
-                norm_em = (r.email or "").strip().lower()
-                if doc and norm_em and (norm_em, doc.id) in seen_email_docs:
-                    first_row = seen_email_docs[(norm_em, doc.id)]
-                    is_missing = True
-                    missing_doc_count += 1
-                    status_note = f"separate notice document not found – only the row {first_row} document exists"
-                elif doc:
-                    if norm_em:
-                        seen_email_docs[(norm_em, doc.id)] = row_num
+                alloc = allocations.get(row_num, {})
+                doc = alloc.get("doc")
+                if doc:
                     doc_fn = doc.filename
                     doc_ts = doc.created_at.isoformat() if doc.created_at else None
                     att_avail = True
@@ -465,13 +470,13 @@ def preflight_documents_check(
                 else:
                     is_missing = True
                     missing_doc_count += 1
-                    status_note = "no case document found"
+                    status_note = alloc.get("reason") or "no case document found"
             else:
                 with_doc_count += 1
 
             results.append({
                 "row_index": row_num,
-                "name": clean_name or r.name or "Valued Client",
+                "name": clean_name,
                 "destination": r.email if channel == "email" else r.phone,
                 "document_filename": doc_fn,
                 "document_timestamp": doc_ts,
@@ -496,20 +501,32 @@ def preflight_documents_check(
         target_records = []
 
         if payload.selected_row_indices is not None:
-            for idx in sorted(payload.selected_row_indices):
+            for idx in payload.selected_row_indices:
                 if idx in records_by_idx:
                     target_records.append(records_by_idx[idx])
         else:
             target_records = [r for r in records if (r["is_valid_email"] if channel == "email" else r["is_valid_phone"])]
 
-        seen_email_docs = {}
+        batch_rows = []
+        cleaned_by_row = {}
         for r in target_records:
-            clean_sal, clean_name = extract_salutation_and_clean_name(
+            _, clean_name = extract_salutation_and_clean_name(
                 r["raw_name"], r["raw_salutation"],
                 payload.fallback_salutation or "",
                 payload.fallback_name or "Valued Client"
             )
+            cleaned_by_row[r["row_index"]] = clean_name
+            if channel == "email":
+                batch_rows.append({
+                    "row_index": r["row_index"],
+                    "client_name": clean_name or r["raw_name"],
+                    "client_reference": (r.get("raw_case_ref") or "").strip() or None,
+                })
 
+        allocations = allocate_case_documents_for_batch(db, batch_rows) if channel == "email" else {}
+
+        for r in target_records:
+            clean_name = cleaned_by_row[r["row_index"]]
             doc_fn = None
             doc_ts = None
             att_avail = False
@@ -518,21 +535,9 @@ def preflight_documents_check(
             status_note = "N/A for WhatsApp"
 
             if channel == "email":
-                client_ref = (r.get("raw_case_ref") or "").strip() or None
-                doc = find_latest_case_document_for_client(
-                    db,
-                    client_name=clean_name or r["raw_name"],
-                    client_reference=client_ref,
-                )
-                norm_em = (r.get("normalized_email") or "").strip().lower()
-                if doc and norm_em and (norm_em, doc.id) in seen_email_docs:
-                    first_row = seen_email_docs[(norm_em, doc.id)]
-                    is_missing = True
-                    missing_doc_count += 1
-                    status_note = f"separate notice document not found – only the row {first_row} document exists"
-                elif doc:
-                    if norm_em:
-                        seen_email_docs[(norm_em, doc.id)] = r["row_index"]
+                alloc = allocations.get(r["row_index"], {})
+                doc = alloc.get("doc")
+                if doc:
                     doc_fn = doc.filename
                     doc_ts = doc.created_at.isoformat() if doc.created_at else None
                     att_avail = True
@@ -542,7 +547,7 @@ def preflight_documents_check(
                 else:
                     is_missing = True
                     missing_doc_count += 1
-                    status_note = "no case document found"
+                    status_note = alloc.get("reason") or "no case document found"
             else:
                 # WhatsApp does not attach PDF
                 with_doc_count += 1
@@ -706,12 +711,9 @@ def create_messaging_job(
     db.flush() # obtain job.id
 
     # 6. Pre-generate and store recipient entries (strictly for target_records)
-    recipients_to_insert = []
+    personalized_by_row = {}
+    batch_rows = []
     for r in target_records:
-        is_valid = r["is_valid_email"] if channel == "email" else r["is_valid_phone"]
-        skip_reason = r["email_skip_reason"] if channel == "email" else r["phone_skip_reason"]
-
-        # Render personalized messages
         personalized = personalize_message(
             template_subject=payload.subject if channel == "email" else None,
             template_body=payload.body,
@@ -720,14 +722,27 @@ def create_messaging_job(
             fallback_name=payload.fallback_name or "Valued Client",
             is_html=(channel == "email")
         )
+        personalized_by_row[r["row_index"]] = personalized
+        if channel == "email":
+            batch_rows.append({
+                "row_index": r["row_index"],
+                "client_name": personalized["name"] or r["raw_name"],
+                "client_reference": (r.get("raw_case_ref") or "").strip() or None,
+            })
+
+    allocations = allocate_case_documents_for_batch(db, batch_rows) if channel == "email" else {}
+
+    recipients_to_insert = []
+    for r in target_records:
+        is_valid = r["is_valid_email"] if channel == "email" else r["is_valid_phone"]
+        skip_reason = r["email_skip_reason"] if channel == "email" else r["phone_skip_reason"]
+        personalized = personalized_by_row[r["row_index"]]
 
         doc_id = None
         doc_fn = None
         doc_link = None
         if channel == "email":
-            client_id = personalized["name"] or r["raw_name"]
-            client_ref = (r.get("raw_case_ref") or "").strip() or None
-            doc = find_latest_case_document_for_client(db, client_name=client_id, client_reference=client_ref)
+            doc = allocations.get(r["row_index"], {}).get("doc")
             if doc:
                 doc_id = doc.id
                 doc_fn = doc.filename
